@@ -15,6 +15,7 @@ extends RefCounted
 
 const COLORS: Array = ["red", "blue", "green"]
 const PLAYER_NAMES: Array = ["You", "Enemy"]
+const TURN_NAMES: Array = ["Your", "Enemy"]
 
 var db
 var cfg: Dictionary
@@ -83,7 +84,7 @@ func start_turn() -> void:
 	var p: Dictionary = players[current]
 	for c in COLORS:
 		p["stock"][c] = int(p["stock"][c]) + int(p["gen"][c])
-	_log("--- %s turn ---" % PLAYER_NAMES[current])
+	_log("--- %s turn ---" % TURN_NAMES[current])
 	check_victory()
 
 

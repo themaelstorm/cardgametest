@@ -233,6 +233,8 @@ func _card_style(col: Color, is_selected: bool, hover: bool) -> StyleBoxFlat:
 func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 	var card: Dictionary = db.get_card(id)
 	var col: Color = RES_COLORS[str(card["color"])]
+	var text: String = db.describe(id)
+	var long_text: bool = text.length() > 45
 
 	var b := Button.new()
 	b.custom_minimum_size = Vector2(200, 250) if compact else Vector2(280, 340)
@@ -261,12 +263,22 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 	icon.icon_key = str(card["icon"])
 	icon.ink = TEXT_DARK
 	icon.paper = col.lightened(0.55)
-	icon.custom_minimum_size = Vector2(72, 72) if compact else Vector2(112, 112)
+	var icon_px: int = 112
+	if compact:
+		icon_px = 56 if long_text else 72
+	elif long_text:
+		icon_px = 88
+	icon.custom_minimum_size = Vector2(icon_px, icon_px)
 	icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(icon)
 
-	var desc := _label(db.describe(id), 14 if compact else 20, TEXT_DARK)
+	var desc_px: int = 20
+	if compact:
+		desc_px = 12 if long_text else 14
+	elif long_text:
+		desc_px = 17
+	var desc := _label(text, desc_px, TEXT_DARK)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
