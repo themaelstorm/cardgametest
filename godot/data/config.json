@@ -1,0 +1,9 @@
+{
+	"starting_tower": 20,
+	"starting_wall": 5,
+	"starting_gen": 2,
+	"starting_stock": 5,
+	"win_tower": 50,
+	"win_resource": 60,
+	"hand_size": 6
+}

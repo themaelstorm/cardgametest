@@ -1,0 +1,397 @@
+extends Control
+## UI layer. Contains no game rules: it only displays GameState and forwards clicks.
+## The whole interface is built in code so there is no scene layout to maintain.
+##
+## Layout: resource column | fortress (tower + wall) | centre (recent plays, log) |
+## fortress | resource column, with the player's hand along the bottom.
+
+const DataLoader = preload("res://scripts/logic/data_loader.gd")
+const CardDB = preload("res://scripts/logic/card_db.gd")
+const GameState = preload("res://scripts/logic/game_state.gd")
+const RandomAI = preload("res://scripts/logic/random_ai.gd")
+const Fortress = preload("res://scripts/ui/fortress.gd")
+const CardIcon = preload("res://scripts/ui/card_icon.gd")
+
+const BG_COLOR := Color("#12072B")
+const STAGE_COLOR := Color("#2A0F66")
+const TEXT_DARK := Color("#0B0620")
+const NAME_COLOR := Color("#FFD400")
+const ENEMY_COLOR := Color("#19D3FF")
+const RES_COLORS := {
+	"red": Color("#FF2D55"),
+	"blue": Color("#1E88FF"),
+	"green": Color("#21D45B"),
+}
+const RES_NAMES := {"red": "STONE", "blue": "MANA", "green": "TROOPS"}
+const ENEMY_DELAY := 0.9
+const LOG_LINES := 5
+const HISTORY_SHOWN := 3
+
+var db
+var cfg: Dictionary
+var state
+var ai
+
+var selected: int = -1
+var game_id: int = 0
+
+var res_labels: Array = [{}, {}]
+var fortresses: Array = [null, null]
+var history_box: HBoxContainer
+var turn_label: Label
+var log_label: Label
+var hand_box: HBoxContainer
+var play_btn: Button
+var discard_btn: Button
+
+
+func _ready() -> void:
+	db = CardDB.new()
+	cfg = DataLoader.load_json("res://data/config.json")
+	ai = RandomAI.new()
+	_build_ui()
+	_start_game()
+
+
+# ---------------------------------------------------------------- UI building
+
+func _build_ui() -> void:
+	var bg := ColorRect.new()
+	bg.color = BG_COLOR
+	add_child(bg)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var margin := MarginContainer.new()
+	add_child(margin)
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 28)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	margin.add_child(vbox)
+
+	var stage := PanelContainer.new()
+	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stage.add_theme_stylebox_override("panel", _panel_style(STAGE_COLOR, 24, 14))
+	vbox.add_child(stage)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 20)
+	stage.add_child(top_row)
+
+	top_row.add_child(_make_resource_column(0))
+	fortresses[0] = _make_fortress(0)
+	top_row.add_child(fortresses[0])
+	top_row.add_child(_make_center())
+	fortresses[1] = _make_fortress(1)
+	top_row.add_child(fortresses[1])
+	top_row.add_child(_make_resource_column(1))
+
+	var actions := HBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	actions.add_theme_constant_override("separation", 24)
+	vbox.add_child(actions)
+
+	play_btn = _make_action_button("PLAY", Color("#21D45B"))
+	play_btn.pressed.connect(_on_play_pressed)
+	actions.add_child(play_btn)
+
+	discard_btn = _make_action_button("DISCARD", Color("#FF9F1C"))
+	discard_btn.pressed.connect(_on_discard_pressed)
+	actions.add_child(discard_btn)
+
+	var new_btn := _make_action_button("NEW GAME", Color("#B14DFF"))
+	new_btn.pressed.connect(_start_game)
+	actions.add_child(new_btn)
+
+	hand_box = HBoxContainer.new()
+	hand_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	hand_box.add_theme_constant_override("separation", 14)
+	vbox.add_child(hand_box)
+
+
+func _make_fortress(pi: int) -> Control:
+	var f := Fortress.new()
+	f.custom_minimum_size = Vector2(300, 540)
+	f.size_flags_vertical = Control.SIZE_SHRINK_END
+	f.facing_right = (pi == 0)
+	f.body_color = Color("#FF7A1A") if pi == 0 else ENEMY_COLOR
+	f.roof_color = Color("#FF2D55") if pi == 0 else Color("#7B2CFF")
+	return f
+
+
+func _make_resource_column(pi: int) -> VBoxContainer:
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+
+	var title := _label(GameState.PLAYER_NAMES[pi].to_upper(), 30, NAME_COLOR if pi == 0 else ENEMY_COLOR)
+	col.add_child(title)
+
+	var refs := {}
+	for c in GameState.COLORS:
+		var box := PanelContainer.new()
+		box.custom_minimum_size = Vector2(230, 160)
+		box.add_theme_stylebox_override("panel", _res_style(RES_COLORS[c]))
+		col.add_child(box)
+
+		var inner := VBoxContainer.new()
+		inner.add_theme_constant_override("separation", 0)
+		box.add_child(inner)
+
+		inner.add_child(_label(RES_NAMES[c], 22, TEXT_DARK))
+		var gen_l := _label("+0", 58, Color.WHITE)
+		gen_l.add_theme_color_override("font_outline_color", TEXT_DARK)
+		gen_l.add_theme_constant_override("outline_size", 10)
+		inner.add_child(gen_l)
+		var stock_l := _label("Stock 0", 30, TEXT_DARK)
+		inner.add_child(stock_l)
+		refs[c] = {"gen": gen_l, "stock": stock_l}
+	res_labels[pi] = refs
+	return col
+
+
+func _make_center() -> VBoxContainer:
+	var center := VBoxContainer.new()
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.add_theme_constant_override("separation", 10)
+
+	history_box = HBoxContainer.new()
+	history_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	history_box.add_theme_constant_override("separation", 10)
+	history_box.custom_minimum_size = Vector2(0, 285)
+	center.add_child(history_box)
+
+	turn_label = _label("", 38, NAME_COLOR)
+	turn_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	center.add_child(turn_label)
+
+	log_label = _label("", 20, Color("#D8C8FF"))
+	log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.add_child(log_label)
+	return center
+
+
+func _label(text: String, font_size: int, col: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", col)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	return l
+
+
+func _panel_style(col: Color, radius: int, margin: int) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	sb.set_corner_radius_all(radius)
+	sb.set_content_margin_all(margin)
+	return sb
+
+
+func _res_style(col: Color) -> StyleBoxFlat:
+	var sb := _panel_style(col, 16, 10)
+	sb.set_border_width_all(4)
+	sb.border_color = col.darkened(0.5)
+	return sb
+
+
+func _make_action_button(label: String, col: Color) -> Button:
+	var b := Button.new()
+	b.text = label
+	b.custom_minimum_size = Vector2(240, 60)
+	b.add_theme_font_size_override("font_size", 28)
+	for k in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
+		b.add_theme_color_override(k, TEXT_DARK)
+	b.add_theme_stylebox_override("normal", _button_style(col))
+	b.add_theme_stylebox_override("hover", _button_style(col.lightened(0.15)))
+	b.add_theme_stylebox_override("pressed", _button_style(col.darkened(0.15)))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("disabled", _button_style(col.darkened(0.55)))
+	return b
+
+
+func _button_style(col: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	sb.set_corner_radius_all(12)
+	return sb
+
+
+func _card_style(col: Color, is_selected: bool, hover: bool) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col.lightened(0.10) if hover else col
+	sb.set_corner_radius_all(18)
+	sb.set_border_width_all(8 if is_selected else 3)
+	sb.border_color = Color.WHITE if is_selected else col.darkened(0.5)
+	return sb
+
+
+## One card: name, icon, effect text, cost. Used for the hand (full size) and the
+## recent-plays strip (compact).
+func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
+	var card: Dictionary = db.get_card(id)
+	var col: Color = RES_COLORS[str(card["color"])]
+
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(200, 250) if compact else Vector2(280, 340)
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_stylebox_override("normal", _card_style(col, is_selected, false))
+	b.add_theme_stylebox_override("hover", _card_style(col, is_selected, true))
+	b.add_theme_stylebox_override("pressed", _card_style(col, true, true))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("disabled", _card_style(col, is_selected, false))
+
+	var mc := MarginContainer.new()
+	mc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for side in ["left", "right", "top", "bottom"]:
+		mc.add_theme_constant_override("margin_" + side, 10)
+	b.add_child(mc)
+	mc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 6)
+	mc.add_child(vb)
+
+	vb.add_child(_label(str(card["name"]), 17 if compact else 24, TEXT_DARK))
+
+	var icon := CardIcon.new()
+	icon.icon_key = str(card["icon"])
+	icon.ink = TEXT_DARK
+	icon.paper = col.lightened(0.55)
+	icon.custom_minimum_size = Vector2(72, 72) if compact else Vector2(112, 112)
+	icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(icon)
+
+	var desc := _label(db.describe(id), 14 if compact else 20, TEXT_DARK)
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	vb.add_child(desc)
+
+	var badge := PanelContainer.new()
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	badge.add_theme_stylebox_override("panel", _panel_style(TEXT_DARK, 20, 6))
+	var cost_l := _label(str(int(card["cost"])), 16 if compact else 26, col.lightened(0.4))
+	cost_l.custom_minimum_size = Vector2(26 if compact else 40, 0)
+	badge.add_child(cost_l)
+	vb.add_child(badge)
+	return b
+
+
+func _make_history_entry(entry: Dictionary, is_latest: bool) -> VBoxContainer:
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 4)
+	var who: int = int(entry["who"])
+	var verb: String = "discarded" if entry["discarded"] else "played"
+	v.add_child(_label("%s %s" % [GameState.PLAYER_NAMES[who], verb], 20,
+		NAME_COLOR if who == 0 else ENEMY_COLOR))
+	var card := _make_card(str(entry["id"]), true, false)
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if entry["discarded"]:
+		card.modulate = Color(1, 1, 1, 0.55)
+	v.add_child(card)
+	v.modulate = Color(1, 1, 1, 1.0 if is_latest else 0.7)
+	return v
+
+
+# ------------------------------------------------------------------ flow
+
+func _start_game() -> void:
+	game_id += 1
+	state = GameState.new(db, cfg)
+	state.setup()
+	selected = -1
+	_refresh(true)
+
+
+func _on_card_pressed(i: int) -> void:
+	if state.winner != -1 or state.current != 0:
+		return
+	selected = i
+	_refresh()
+
+
+func _on_play_pressed() -> void:
+	if selected < 0:
+		return
+	if state.play_card(selected):
+		selected = -1
+		_after_player_action()
+
+
+func _on_discard_pressed() -> void:
+	if selected < 0:
+		return
+	if state.discard_card(selected):
+		selected = -1
+		_after_player_action()
+
+
+func _after_player_action() -> void:
+	_refresh()
+	if state.winner == -1 and state.current == 1:
+		_run_enemy_turn()
+
+
+func _run_enemy_turn() -> void:
+	var my_game: int = game_id
+	while my_game == game_id and state.winner == -1 and state.current == 1:
+		await get_tree().create_timer(ENEMY_DELAY).timeout
+		if my_game != game_id:
+			return
+		ai.act(state)
+		_refresh()
+
+
+# ---------------------------------------------------------------- display
+
+func _clear_children(node: Node) -> void:
+	for child in node.get_children():
+		node.remove_child(child)
+		child.queue_free()
+
+
+func _refresh(instant: bool = false) -> void:
+	for pi in 2:
+		var p: Dictionary = state.players[pi]
+		fortresses[pi].set_values(int(p["tower"]), int(p["wall"]), instant)
+		for c in GameState.COLORS:
+			var refs: Dictionary = res_labels[pi][c]
+			refs["gen"].text = "+%d" % int(p["gen"][c])
+			refs["stock"].text = "Stock %d" % int(p["stock"][c])
+
+	if state.winner == 0:
+		turn_label.text = "YOU WIN!  %s" % state.win_reason
+	elif state.winner == 1:
+		turn_label.text = "YOU LOSE.  %s" % state.win_reason
+	elif state.current == 0:
+		turn_label.text = "Your turn: select a card"
+	else:
+		turn_label.text = "Enemy turn..."
+
+	var lines: Array = state.event_log.slice(maxi(0, state.event_log.size() - LOG_LINES))
+	log_label.text = "\n".join(lines)
+
+	_clear_children(history_box)
+	var history: Array = state.play_history
+	var first: int = maxi(0, history.size() - HISTORY_SHOWN)
+	for i in range(first, history.size()):
+		history_box.add_child(_make_history_entry(history[i], i == history.size() - 1))
+
+	_clear_children(hand_box)
+	var hand: Array = state.players[0]["hand"]
+	for i in hand.size():
+		var b := _make_card(str(hand[i]), false, i == selected)
+		if not state.can_afford(0, i):
+			b.modulate = Color(1, 1, 1, 0.45)
+		b.pressed.connect(_on_card_pressed.bind(i))
+		hand_box.add_child(b)
+
+	var my_turn: bool = state.winner == -1 and state.current == 0
+	play_btn.disabled = not (my_turn and selected >= 0 and state.can_afford(0, selected))
+	discard_btn.disabled = not (my_turn and selected >= 0)
