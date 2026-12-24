@@ -4,6 +4,7 @@ extends SceneTree
 ##   godot --headless --path . --script res://tests/smoke_test.gd
 
 const DataLoader = preload("res://scripts/logic/data_loader.gd")
+const InnDB = preload("res://scripts/logic/inn_db.gd")
 const CardDB = preload("res://scripts/logic/card_db.gd")
 const GameState = preload("res://scripts/logic/game_state.gd")
 const RandomAI = preload("res://scripts/logic/random_ai.gd")
@@ -174,6 +175,43 @@ func _init() -> void:
 		"text: " + db.describe("hold_the_line"))
 	check(db.describe("breakthrough") == "If enemy Wall == 0: Deal 12 damage\nIf enemy Wall > 0: Deal 4 damage",
 		"text: " + db.describe("breakthrough"))
+
+	# Inns: data valid, values reach both players, picks never repeat back to back.
+	var inn_db = InnDB.new()
+	check(inn_db.inns.size() == 3, "3 inns loaded, got %d" % inn_db.inns.size())
+	var inn_rng := RandomNumberGenerator.new()
+	inn_rng.seed = 99
+	for inn in inn_db.inns:
+		check(str(inn["name"]) != "" and str(inn["blurb"]) != "", "inn text: " + str(inn["id"]))
+		var si = GameState.new(db, cfg, 31)
+		si.inn = inn
+		si.setup()
+		for pi in 2:
+			var pl: Dictionary = si.players[pi]
+			check(int(pl["tower"]) == int(inn["tower"]) and int(pl["wall"]) == int(inn["wall"]), "inn tower/wall: " + str(inn["id"]))
+			for c in GameState.COLORS:
+				check(int(pl["gen"][c]) == int(inn["gen"][c]), "inn gen: " + str(inn["id"]))
+				var expected: int = int(inn["stock"][c]) + (int(inn["gen"][c]) if pi == 0 else 0)
+				check(int(pl["stock"][c]) == expected, "inn stock: " + str(inn["id"]))
+		var sims: Array = [0, 0]
+		var sim_ai = RandomAI.new()
+		for k in 300:
+			var sg = GameState.new(db, cfg, k + 5000)
+			sg.inn = inn
+			sg.setup()
+			var g2: int = 0
+			while sg.winner == -1 and g2 < 2000:
+				sim_ai.act(sg)
+				g2 += 1
+			check(sg.winner != -1, "inn game finished: " + str(inn["id"]))
+			if sg.winner != -1:
+				sims[sg.winner] += 1
+		print("Inn %s: P0 %d vs P1 %d (300 games)" % [inn["name"], sims[0], sims[1]])
+	var last_id: String = ""
+	for k in 60:
+		var picked: Dictionary = inn_db.pick_random(inn_rng, last_id)
+		check(str(picked["id"]) != last_id, "inn pick repeats")
+		last_id = str(picked["id"])
 
 	# Simulation.
 	var games: int = 1000

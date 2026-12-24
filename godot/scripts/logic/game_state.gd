@@ -28,6 +28,9 @@ var event_log: Array = []
 ## Every card played or discarded: {"who": int, "id": String, "discarded": bool}
 var play_history: Array = []
 var turn_count: int = 0
+## Optional Inn (see data/inns.json). When set before setup(), its values replace the
+## starting tower, wall, generators and stockpiles from config.json for both players.
+var inn: Dictionary = {}
 
 
 ## p_seed = 0 means a random seed. Any other value makes the game replayable.
@@ -57,11 +60,15 @@ func _new_player() -> Dictionary:
 	var gen := {}
 	var stock := {}
 	for c in COLORS:
-		gen[c] = int(cfg["starting_gen"])
-		stock[c] = int(cfg["starting_stock"])
+		if inn.is_empty():
+			gen[c] = int(cfg["starting_gen"])
+			stock[c] = int(cfg["starting_stock"])
+		else:
+			gen[c] = int(inn["gen"][c])
+			stock[c] = int(inn["stock"][c])
 	return {
-		"tower": int(cfg["starting_tower"]),
-		"wall": int(cfg["starting_wall"]),
+		"tower": int(inn["tower"]) if not inn.is_empty() else int(cfg["starting_tower"]),
+		"wall": int(inn["wall"]) if not inn.is_empty() else int(cfg["starting_wall"]),
 		"gen": gen,
 		"stock": stock,
 		"hand": [],

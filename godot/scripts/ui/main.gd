@@ -9,6 +9,7 @@ extends Control
 ##    resource row, buttons, and the hand as a 3x2 grid.
 
 const DataLoader = preload("res://scripts/logic/data_loader.gd")
+const InnDB = preload("res://scripts/logic/inn_db.gd")
 const CardDB = preload("res://scripts/logic/card_db.gd")
 const GameState = preload("res://scripts/logic/game_state.gd")
 const RandomAI = preload("res://scripts/logic/random_ai.gd")
@@ -35,6 +36,11 @@ var db
 var cfg: Dictionary
 var state
 var ai
+var inn_db
+var inn_rng := RandomNumberGenerator.new()
+var current_inn: Dictionary = {}
+var inn_label: Label
+var inn_panel: Control
 
 var selected: int = -1
 var game_id: int = 0
@@ -61,6 +67,8 @@ func _ready() -> void:
 	db = CardDB.new()
 	cfg = DataLoader.load_json("res://data/config.json")
 	ai = RandomAI.new()
+	inn_db = InnDB.new()
+	inn_rng.randomize()
 	portrait = _is_portrait()
 	_apply_orientation_settings()
 	_build_ui()
@@ -104,6 +112,7 @@ func _on_window_resized() -> void:
 		ui_root.queue_free()
 	res_labels = [{}, {}]
 	fortresses = [null, null]
+	inn_panel = null
 	_build_ui()
 	if state != null:
 		_refresh(true)
@@ -200,7 +209,7 @@ func _make_actions_row() -> HBoxContainer:
 	var actions := HBoxContainer.new()
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	actions.add_theme_constant_override("separation", 24 if not portrait else 16)
-	var bw: float = 300.0 if portrait else 240.0
+	var bw: float = 235.0 if portrait else 240.0
 
 	play_btn = _make_action_button("PLAY", Color("#21D45B"), bw)
 	play_btn.pressed.connect(_on_play_pressed)
@@ -213,6 +222,10 @@ func _make_actions_row() -> HBoxContainer:
 	var new_btn := _make_action_button("NEW GAME", Color("#B14DFF"), bw)
 	new_btn.pressed.connect(_start_game)
 	actions.add_child(new_btn)
+
+	var inn_btn := _make_action_button("INN INFO", Color("#FFD400"), bw)
+	inn_btn.pressed.connect(_toggle_inn_panel)
+	actions.add_child(inn_btn)
 	return actions
 
 
@@ -304,6 +317,9 @@ func _make_center() -> VBoxContainer:
 	var center := VBoxContainer.new()
 	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	center.add_theme_constant_override("separation", 10)
+
+	inn_label = _label("", 30 if portrait else 28, ENEMY_COLOR)
+	center.add_child(inn_label)
 
 	history_box = HBoxContainer.new()
 	history_box.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -469,8 +485,11 @@ func _make_history_entry(entry: Dictionary, is_latest: bool) -> VBoxContainer:
 
 func _start_game() -> void:
 	game_id += 1
+	current_inn = inn_db.pick_random(inn_rng, str(current_inn.get("id", "")))
 	state = GameState.new(db, cfg)
+	state.inn = current_inn
 	state.setup()
+	_close_inn_panel()
 	selected = -1
 	_refresh(true)
 
@@ -531,6 +550,8 @@ func _refresh(instant: bool = false) -> void:
 			refs["gen"].text = "+%d" % int(p["gen"][c])
 			refs["stock"].text = "Stock %d" % int(p["stock"][c])
 
+	inn_label.text = str(current_inn.get("name", ""))
+
 	if state.winner == 0:
 		turn_label.text = "YOU WIN!  %s" % state.win_reason
 	elif state.winner == 1:
@@ -561,3 +582,80 @@ func _refresh(instant: bool = false) -> void:
 	var my_turn: bool = state.winner == -1 and state.current == 0
 	play_btn.disabled = not (my_turn and selected >= 0 and state.can_afford(0, selected))
 	discard_btn.disabled = not (my_turn and selected >= 0)
+
+
+# ------------------------------------------------------------------ inn info panel
+
+func _close_inn_panel() -> void:
+	if inn_panel != null and is_instance_valid(inn_panel):
+		inn_panel.queue_free()
+	inn_panel = null
+
+
+func _toggle_inn_panel() -> void:
+	if inn_panel != null and is_instance_valid(inn_panel):
+		_close_inn_panel()
+		return
+	if current_inn.is_empty():
+		return
+	inn_panel = Control.new()
+	ui_root.add_child(inn_panel)
+	inn_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.0, 0.1, 0.8)
+	inn_panel.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed:
+			_close_inn_panel())
+
+	var center := CenterContainer.new()
+	inn_panel.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(960 if portrait else 820, 0)
+	panel.add_theme_stylebox_override("panel", _panel_style(STAGE_COLOR, 24, 36))
+	center.add_child(panel)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 18)
+	panel.add_child(v)
+
+	var title := _label(str(current_inn["name"]), _px(46, 56), NAME_COLOR)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(title)
+	var blurb := _label(str(current_inn["blurb"]), _px(26, 32), Color("#D8C8FF"))
+	blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	blurb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(blurb)
+
+	var fs: int = _px(32, 40)
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 40)
+	grid.add_theme_constant_override("v_separation", 12)
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	v.add_child(grid)
+	grid.add_child(_label("", fs, Color.WHITE))
+	grid.add_child(_label("Generator", fs, Color.WHITE))
+	grid.add_child(_label("Stockpile", fs, Color.WHITE))
+	for c in GameState.COLORS:
+		grid.add_child(_label(str(RES_NAMES[c]), fs, RES_COLORS[c]))
+		grid.add_child(_label("+%d" % int(current_inn["gen"][c]), fs, Color.WHITE))
+		grid.add_child(_label("%d" % int(current_inn["stock"][c]), fs, Color.WHITE))
+
+	var fort := _label("Tower %d    Wall %d" % [int(current_inn["tower"]), int(current_inn["wall"])], fs, NAME_COLOR)
+	fort.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(fort)
+	var rules := _label("Both sides start the same.\nWin: Tower %d, destroy the enemy Tower, or any stockpile %d." % [int(cfg["win_tower"]), int(cfg["win_resource"])], _px(24, 30), Color("#D8C8FF"))
+	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rules.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(rules)
+
+	var close_btn := _make_action_button("CLOSE", Color("#B14DFF"), 300)
+	close_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	close_btn.pressed.connect(_close_inn_panel)
+	v.add_child(close_btn)

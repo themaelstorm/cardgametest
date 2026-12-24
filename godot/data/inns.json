@@ -1,0 +1,8 @@
+[
+	{"id": "rusty_anvil", "name": "The Rusty Anvil", "blurb": "A soot-black smithy inn. Stone is cheap, mana is scarce.",
+	 "tower": 15, "wall": 15, "gen": {"red": 3, "blue": 1, "green": 2}, "stock": {"red": 9, "blue": 2, "green": 4}},
+	{"id": "gilded_lantern", "name": "The Gilded Lantern", "blurb": "A glittering wizards' haunt. Tall tower, thin wall, deep mana.",
+	 "tower": 25, "wall": 2, "gen": {"red": 1, "blue": 3, "green": 2}, "stock": {"red": 3, "blue": 9, "green": 3}},
+	{"id": "sleeping_boar", "name": "The Sleeping Boar", "blurb": "A roadside barracks inn. Troops are plentiful, stone is thin.",
+	 "tower": 18, "wall": 8, "gen": {"red": 2, "blue": 1, "green": 3}, "stock": {"red": 3, "blue": 3, "green": 9}}
+]
