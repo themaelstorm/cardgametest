@@ -2,8 +2,11 @@ extends Control
 ## UI layer. Contains no game rules: it only displays GameState and forwards clicks.
 ## The whole interface is built in code so there is no scene layout to maintain.
 ##
-## Layout: resource column | fortress (tower + wall) | centre (recent plays, log) |
-## fortress | resource column, with the player's hand along the bottom.
+## Two layouts, chosen by the window shape and rebuilt when the window rotates:
+##  - landscape: resource column | fortress | centre (recent plays, log) | fortress |
+##    resource column, with the hand in one row along the bottom.
+##  - portrait (phones): resource row, fortresses with the centre between them,
+##    resource row, buttons, and the hand as a 3x2 grid.
 
 const DataLoader = preload("res://scripts/logic/data_loader.gd")
 const CardDB = preload("res://scripts/logic/card_db.gd")
@@ -11,6 +14,9 @@ const GameState = preload("res://scripts/logic/game_state.gd")
 const RandomAI = preload("res://scripts/logic/random_ai.gd")
 const Fortress = preload("res://scripts/ui/fortress.gd")
 const CardIcon = preload("res://scripts/ui/card_icon.gd")
+
+const LANDSCAPE_BASE := Vector2i(1920, 1080)
+const PORTRAIT_BASE := Vector2i(1080, 1920)
 
 const BG_COLOR := Color("#12072B")
 const STAGE_COLOR := Color("#2A0F66")
@@ -24,8 +30,6 @@ const RES_COLORS := {
 }
 const RES_NAMES := {"red": "STONE", "blue": "MANA", "green": "TROOPS"}
 const ENEMY_DELAY := 0.9
-const LOG_LINES := 5
-const HISTORY_SHOWN := 3
 
 var db
 var cfg: Dictionary
@@ -35,12 +39,20 @@ var ai
 var selected: int = -1
 var game_id: int = 0
 
+# Layout settings, set by _apply_orientation_settings()
+var portrait: bool = false
+var card_size: Vector2 = Vector2(280, 340)
+var compact_size: Vector2 = Vector2(200, 250)
+var history_shown: int = 3
+var log_lines: int = 5
+
+var ui_root: Control
 var res_labels: Array = [{}, {}]
 var fortresses: Array = [null, null]
 var history_box: HBoxContainer
 var turn_label: Label
 var log_label: Label
-var hand_box: HBoxContainer
+var hand_box: Container
 var play_btn: Button
 var discard_btn: Button
 
@@ -49,31 +61,92 @@ func _ready() -> void:
 	db = CardDB.new()
 	cfg = DataLoader.load_json("res://data/config.json")
 	ai = RandomAI.new()
+	portrait = _is_portrait()
+	_apply_orientation_settings()
 	_build_ui()
 	_start_game()
+	get_window().size_changed.connect(_on_window_resized)
+
+
+# ---------------------------------------------------------------- orientation
+
+func _is_portrait() -> bool:
+	var s: Vector2i = get_window().size
+	return s.y > s.x
+
+
+func _apply_orientation_settings() -> void:
+	var w: Window = get_window()
+	w.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	w.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	if portrait:
+		w.content_scale_size = PORTRAIT_BASE
+		card_size = Vector2(330, 400)
+		compact_size = Vector2(230, 290)
+		history_shown = 2
+		log_lines = 2
+	else:
+		w.content_scale_size = LANDSCAPE_BASE
+		card_size = Vector2(280, 340)
+		compact_size = Vector2(200, 250)
+		history_shown = 3
+		log_lines = 5
+
+
+func _on_window_resized() -> void:
+	var p: bool = _is_portrait()
+	if p == portrait:
+		return
+	portrait = p
+	_apply_orientation_settings()
+	if ui_root != null:
+		remove_child(ui_root)
+		ui_root.queue_free()
+	res_labels = [{}, {}]
+	fortresses = [null, null]
+	_build_ui()
+	if state != null:
+		_refresh(true)
 
 
 # ---------------------------------------------------------------- UI building
 
 func _build_ui() -> void:
+	ui_root = Control.new()
+	add_child(ui_root)
+	ui_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
 	var bg := ColorRect.new()
 	bg.color = BG_COLOR
-	add_child(bg)
+	ui_root.add_child(bg)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var margin := MarginContainer.new()
-	add_child(margin)
+	ui_root.add_child(margin)
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var edge: int = 20 if portrait else 28
 	for side in ["left", "right", "top", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 28)
+		margin.add_theme_constant_override("margin_" + side, edge)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 12 if portrait else 14)
 	margin.add_child(vbox)
 
+	if portrait:
+		_build_portrait(vbox)
+	else:
+		_build_landscape(vbox)
+
+
+func _make_stage() -> PanelContainer:
 	var stage := PanelContainer.new()
 	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	stage.add_theme_stylebox_override("panel", _panel_style(STAGE_COLOR, 24, 14))
+	return stage
+
+
+func _build_landscape(vbox: VBoxContainer) -> void:
+	var stage := _make_stage()
 	vbox.add_child(stage)
 
 	var top_row := HBoxContainer.new()
@@ -88,32 +161,64 @@ func _build_ui() -> void:
 	top_row.add_child(fortresses[1])
 	top_row.add_child(_make_resource_column(1))
 
+	vbox.add_child(_make_actions_row())
+
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 14)
+	hand_box = hbox
+	vbox.add_child(hand_box)
+
+
+func _build_portrait(vbox: VBoxContainer) -> void:
+	vbox.add_child(_make_resource_row(1))
+
+	var stage := _make_stage()
+	vbox.add_child(stage)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	stage.add_child(row)
+	fortresses[0] = _make_fortress(0)
+	row.add_child(fortresses[0])
+	row.add_child(_make_center())
+	fortresses[1] = _make_fortress(1)
+	row.add_child(fortresses[1])
+
+	vbox.add_child(_make_resource_row(0))
+	vbox.add_child(_make_actions_row())
+
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 14)
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	hand_box = grid
+	vbox.add_child(hand_box)
+
+
+func _make_actions_row() -> HBoxContainer:
 	var actions := HBoxContainer.new()
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
-	actions.add_theme_constant_override("separation", 24)
-	vbox.add_child(actions)
+	actions.add_theme_constant_override("separation", 24 if not portrait else 16)
+	var bw: float = 300.0 if portrait else 240.0
 
-	play_btn = _make_action_button("PLAY", Color("#21D45B"))
+	play_btn = _make_action_button("PLAY", Color("#21D45B"), bw)
 	play_btn.pressed.connect(_on_play_pressed)
 	actions.add_child(play_btn)
 
-	discard_btn = _make_action_button("DISCARD", Color("#FF9F1C"))
+	discard_btn = _make_action_button("DISCARD", Color("#FF9F1C"), bw)
 	discard_btn.pressed.connect(_on_discard_pressed)
 	actions.add_child(discard_btn)
 
-	var new_btn := _make_action_button("NEW GAME", Color("#B14DFF"))
+	var new_btn := _make_action_button("NEW GAME", Color("#B14DFF"), bw)
 	new_btn.pressed.connect(_start_game)
 	actions.add_child(new_btn)
-
-	hand_box = HBoxContainer.new()
-	hand_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	hand_box.add_theme_constant_override("separation", 14)
-	vbox.add_child(hand_box)
+	return actions
 
 
 func _make_fortress(pi: int) -> Control:
 	var f := Fortress.new()
-	f.custom_minimum_size = Vector2(300, 540)
+	f.custom_minimum_size = Vector2(270 if portrait else 300, 560 if portrait else 540)
 	f.size_flags_vertical = Control.SIZE_SHRINK_END
 	f.facing_right = (pi == 0)
 	f.body_color = Color("#FF7A1A") if pi == 0 else ENEMY_COLOR
@@ -121,12 +226,11 @@ func _make_fortress(pi: int) -> Control:
 	return f
 
 
+## Landscape: a tall column of three resource boxes beside the fortress.
 func _make_resource_column(pi: int) -> VBoxContainer:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 10)
-
-	var title := _label(GameState.PLAYER_NAMES[pi].to_upper(), 30, NAME_COLOR if pi == 0 else ENEMY_COLOR)
-	col.add_child(title)
+	col.add_child(_label(GameState.PLAYER_NAMES[pi].to_upper(), 30, _side_color(pi)))
 
 	var refs := {}
 	for c in GameState.COLORS:
@@ -140,15 +244,60 @@ func _make_resource_column(pi: int) -> VBoxContainer:
 		box.add_child(inner)
 
 		inner.add_child(_label(RES_NAMES[c], 22, TEXT_DARK))
-		var gen_l := _label("+0", 58, Color.WHITE)
-		gen_l.add_theme_color_override("font_outline_color", TEXT_DARK)
-		gen_l.add_theme_constant_override("outline_size", 10)
+		var gen_l := _gen_label(58)
 		inner.add_child(gen_l)
 		var stock_l := _label("Stock 0", 30, TEXT_DARK)
 		inner.add_child(stock_l)
 		refs[c] = {"gen": gen_l, "stock": stock_l}
 	res_labels[pi] = refs
 	return col
+
+
+## Portrait: a wide row of three resource boxes above or below the fortresses.
+func _make_resource_row(pi: int) -> VBoxContainer:
+	var wrap := VBoxContainer.new()
+	wrap.add_theme_constant_override("separation", 6)
+	wrap.add_child(_label(GameState.PLAYER_NAMES[pi].to_upper(), 28, _side_color(pi)))
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	wrap.add_child(row)
+
+	var refs := {}
+	for c in GameState.COLORS:
+		var box := PanelContainer.new()
+		box.custom_minimum_size = Vector2(0, 120)
+		box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_theme_stylebox_override("panel", _res_style(RES_COLORS[c]))
+		row.add_child(box)
+
+		var inner := HBoxContainer.new()
+		inner.alignment = BoxContainer.ALIGNMENT_CENTER
+		inner.add_theme_constant_override("separation", 12)
+		box.add_child(inner)
+
+		var gen_l := _gen_label(64)
+		inner.add_child(gen_l)
+		var side := VBoxContainer.new()
+		side.add_theme_constant_override("separation", 0)
+		inner.add_child(side)
+		side.add_child(_label(RES_NAMES[c], 26, TEXT_DARK))
+		var stock_l := _label("Stock 0", 32, TEXT_DARK)
+		side.add_child(stock_l)
+		refs[c] = {"gen": gen_l, "stock": stock_l}
+	res_labels[pi] = refs
+	return wrap
+
+
+func _gen_label(font_size: int) -> Label:
+	var gen_l := _label("+0", font_size, Color.WHITE)
+	gen_l.add_theme_color_override("font_outline_color", TEXT_DARK)
+	gen_l.add_theme_constant_override("outline_size", 10)
+	return gen_l
+
+
+func _side_color(pi: int) -> Color:
+	return NAME_COLOR if pi == 0 else ENEMY_COLOR
 
 
 func _make_center() -> VBoxContainer:
@@ -159,18 +308,23 @@ func _make_center() -> VBoxContainer:
 	history_box = HBoxContainer.new()
 	history_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	history_box.add_theme_constant_override("separation", 10)
-	history_box.custom_minimum_size = Vector2(0, 285)
+	history_box.custom_minimum_size = Vector2(0, 330 if portrait else 285)
 	center.add_child(history_box)
 
-	turn_label = _label("", 38, NAME_COLOR)
+	turn_label = _label("", 36 if portrait else 38, NAME_COLOR)
 	turn_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	center.add_child(turn_label)
 
-	log_label = _label("", 20, Color("#D8C8FF"))
+	log_label = _label("", 24 if portrait else 20, Color("#D8C8FF"))
 	log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	center.add_child(log_label)
 	return center
+
+
+## Picks a size by layout: first value for landscape, second for portrait.
+func _px(landscape_value: int, portrait_value: int) -> int:
+	return portrait_value if portrait else landscape_value
 
 
 func _label(text: String, font_size: int, col: Color) -> Label:
@@ -197,11 +351,11 @@ func _res_style(col: Color) -> StyleBoxFlat:
 	return sb
 
 
-func _make_action_button(label: String, col: Color) -> Button:
+func _make_action_button(label: String, col: Color, width: float) -> Button:
 	var b := Button.new()
 	b.text = label
-	b.custom_minimum_size = Vector2(240, 60)
-	b.add_theme_font_size_override("font_size", 28)
+	b.custom_minimum_size = Vector2(width, 70 if portrait else 60)
+	b.add_theme_font_size_override("font_size", 36 if portrait else 28)
 	for k in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
 		b.add_theme_color_override(k, TEXT_DARK)
 	b.add_theme_stylebox_override("normal", _button_style(col))
@@ -237,7 +391,7 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 	var long_text: bool = text.length() > 45
 
 	var b := Button.new()
-	b.custom_minimum_size = Vector2(200, 250) if compact else Vector2(280, 340)
+	b.custom_minimum_size = compact_size if compact else card_size
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_stylebox_override("normal", _card_style(col, is_selected, false))
 	b.add_theme_stylebox_override("hover", _card_style(col, is_selected, true))
@@ -257,27 +411,28 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 	vb.add_theme_constant_override("separation", 6)
 	mc.add_child(vb)
 
-	vb.add_child(_label(str(card["name"]), 17 if compact else 24, TEXT_DARK))
+	var name_px: int = _px(17, 22) if compact else _px(24, 30)
+	vb.add_child(_label(str(card["name"]), name_px, TEXT_DARK))
 
 	var icon := CardIcon.new()
 	icon.icon_key = str(card["icon"])
 	icon.ink = TEXT_DARK
 	icon.paper = col.lightened(0.55)
-	var icon_px: int = 112
+	var icon_px: int
 	if compact:
-		icon_px = 56 if long_text else 72
-	elif long_text:
-		icon_px = 88
+		icon_px = _px(56, 60) if long_text else _px(72, 80)
+	else:
+		icon_px = _px(88, 84) if long_text else _px(112, 112)
 	icon.custom_minimum_size = Vector2(icon_px, icon_px)
 	icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(icon)
 
-	var desc_px: int = 20
+	var desc_px: int
 	if compact:
-		desc_px = 12 if long_text else 14
-	elif long_text:
-		desc_px = 17
+		desc_px = _px(12, 14) if long_text else _px(14, 18)
+	else:
+		desc_px = _px(17, 26) if long_text else _px(20, 30)
 	var desc := _label(text, desc_px, TEXT_DARK)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -288,8 +443,8 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	badge.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	badge.add_theme_stylebox_override("panel", _panel_style(TEXT_DARK, 20, 6))
-	var cost_l := _label(str(int(card["cost"])), 16 if compact else 26, col.lightened(0.4))
-	cost_l.custom_minimum_size = Vector2(26 if compact else 40, 0)
+	var cost_l := _label(str(int(card["cost"])), _px(16, 20) if compact else _px(26, 34), col.lightened(0.4))
+	cost_l.custom_minimum_size = Vector2(_px(26, 32) if compact else _px(40, 52), 0)
 	badge.add_child(cost_l)
 	vb.add_child(badge)
 	return b
@@ -300,8 +455,7 @@ func _make_history_entry(entry: Dictionary, is_latest: bool) -> VBoxContainer:
 	v.add_theme_constant_override("separation", 4)
 	var who: int = int(entry["who"])
 	var verb: String = "discarded" if entry["discarded"] else "played"
-	v.add_child(_label("%s %s" % [GameState.PLAYER_NAMES[who], verb], 20,
-		NAME_COLOR if who == 0 else ENEMY_COLOR))
+	v.add_child(_label("%s %s" % [GameState.PLAYER_NAMES[who], verb], _px(20, 22), _side_color(who)))
 	var card := _make_card(str(entry["id"]), true, false)
 	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if entry["discarded"]:
@@ -386,12 +540,12 @@ func _refresh(instant: bool = false) -> void:
 	else:
 		turn_label.text = "Enemy turn..."
 
-	var lines: Array = state.event_log.slice(maxi(0, state.event_log.size() - LOG_LINES))
+	var lines: Array = state.event_log.slice(maxi(0, state.event_log.size() - log_lines))
 	log_label.text = "\n".join(lines)
 
 	_clear_children(history_box)
 	var history: Array = state.play_history
-	var first: int = maxi(0, history.size() - HISTORY_SHOWN)
+	var first: int = maxi(0, history.size() - history_shown)
 	for i in range(first, history.size()):
 		history_box.add_child(_make_history_entry(history[i], i == history.size() - 1))
 

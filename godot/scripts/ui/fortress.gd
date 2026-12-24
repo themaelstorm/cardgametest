@@ -2,7 +2,6 @@ extends Control
 ## Draws one player's tower and wall as blocks whose heights follow the values.
 ## The shown heights slide toward the real values, so changes are visible.
 
-const GROUND := 470.0
 const PX_PER_UNIT := 7.0
 const MAX_UNITS := 56.0
 const TOWER_W := 130.0
@@ -11,7 +10,7 @@ const GAP := 14.0
 const SLIDE_SPEED := 30.0  # units per second
 
 const OUTLINE := Color("#0B0620")
-const GROUND_COLOR := Color("#3DDC84")
+const g_COLOR := Color("#3DDC84")
 const WALL_COLOR := Color("#FFD400")
 const BRICK_LINE := Color("#B38F00")
 const WINDOW_COLOR := Color("#0B0620")
@@ -50,6 +49,7 @@ func _process(delta: float) -> void:
 
 func _draw() -> void:
 	var font: Font = ThemeDB.fallback_font
+	var g: float = size.y - 70.0  # ground line
 	var tower_h: float = clampf(tower_shown, 0.0, MAX_UNITS) * PX_PER_UNIT
 	var wall_h: float = clampf(wall_shown, 0.0, MAX_UNITS) * PX_PER_UNIT
 
@@ -63,19 +63,19 @@ func _draw() -> void:
 		wall_x = tower_x - GAP - WALL_W
 
 	# ground
-	draw_rect(Rect2(0.0, GROUND, size.x, 14.0), GROUND_COLOR)
-	draw_rect(Rect2(0.0, GROUND, size.x, 14.0), OUTLINE, false, 3.0)
+	draw_rect(Rect2(0.0, g, size.x, 14.0), g_COLOR)
+	draw_rect(Rect2(0.0, g, size.x, 14.0), OUTLINE, false, 3.0)
 
 	# wall
 	if wall_h > 0.5:
-		var wtop: float = GROUND - wall_h
+		var wtop: float = g - wall_h
 		draw_rect(Rect2(wall_x, wtop, WALL_W, wall_h), WALL_COLOR)
-		var by: float = GROUND - 18.0
+		var by: float = g - 18.0
 		var row: int = 0
 		while by > wtop:
 			draw_line(Vector2(wall_x, by), Vector2(wall_x + WALL_W, by), BRICK_LINE, 3.0)
 			var off: float = 16.0 if row % 2 == 0 else 40.0
-			var vy2: float = minf(by + 18.0, GROUND)
+			var vy2: float = minf(by + 18.0, g)
 			draw_line(Vector2(wall_x + off, by), Vector2(wall_x + off, vy2), BRICK_LINE, 3.0)
 			by -= 18.0
 			row += 1
@@ -83,10 +83,10 @@ func _draw() -> void:
 
 	# tower
 	if tower_h > 0.5:
-		var top: float = GROUND - tower_h
+		var top: float = g - tower_h
 		draw_rect(Rect2(tower_x, top, TOWER_W, tower_h), body_color)
 		var wy: float = top + 34.0
-		while wy < GROUND - 50.0:
+		while wy < g - 50.0:
 			draw_rect(Rect2(tower_x + TOWER_W / 2.0 - 9.0, wy, 18.0, 38.0), WINDOW_COLOR)
 			wy += 120.0
 		draw_rect(Rect2(tower_x, top, TOWER_W, tower_h), OUTLINE, false, 4.0)
@@ -103,7 +103,7 @@ func _draw() -> void:
 		draw_polyline(PackedVector2Array([roof[0], roof[1], roof[2], roof[0]]), OUTLINE, 4.0)
 
 	# value labels under the ground
-	draw_string(font, Vector2(tower_x, GROUND + 50.0), str(int(tower_target)),
+	draw_string(font, Vector2(tower_x, g + 50.0), str(int(tower_target)),
 		HORIZONTAL_ALIGNMENT_CENTER, TOWER_W, 38, Color.WHITE)
-	draw_string(font, Vector2(wall_x - 10.0, GROUND + 50.0), str(int(wall_target)),
+	draw_string(font, Vector2(wall_x - 10.0, g + 50.0), str(int(wall_target)),
 		HORIZONTAL_ALIGNMENT_CENTER, WALL_W + 20.0, 38, WALL_COLOR)
