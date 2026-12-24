@@ -12,7 +12,8 @@ const DataLoader = preload("res://scripts/logic/data_loader.gd")
 const InnDB = preload("res://scripts/logic/inn_db.gd")
 const CardDB = preload("res://scripts/logic/card_db.gd")
 const GameState = preload("res://scripts/logic/game_state.gd")
-const RandomAI = preload("res://scripts/logic/random_ai.gd")
+const RunState = preload("res://scripts/logic/run_state.gd")
+const ChampionAI = preload("res://scripts/logic/champion_ai.gd")
 const Fortress = preload("res://scripts/ui/fortress.gd")
 const CardIcon = preload("res://scripts/ui/card_icon.gd")
 
@@ -31,11 +32,16 @@ const RES_COLORS := {
 }
 const RES_NAMES := {"red": "STONE", "blue": "MANA", "green": "TROOPS"}
 const ENEMY_DELAY := 0.9
+const GAME_OVER_DELAY := 1.8
+const LIGHT_TEXT := Color("#F4F4F8")
 
 var db
 var cfg: Dictionary
 var state
 var ai
+var run
+var screen: String = "menu"  # menu | intro | game | win | upgrade | lose | victory
+var upgrade_offer: Array = []
 var inn_db
 var inn_rng := RandomNumberGenerator.new()
 var current_inn: Dictionary = {}
@@ -60,18 +66,18 @@ var turn_label: Label
 var log_label: Label
 var hand_box: Container
 var preview: Control
+var confirm_panel: Control
 
 
 func _ready() -> void:
 	db = CardDB.new()
 	cfg = DataLoader.load_json("res://data/config.json")
-	ai = RandomAI.new()
 	inn_db = InnDB.new()
 	inn_rng.randomize()
+	run = RunState.new()
 	portrait = _is_portrait()
 	_apply_orientation_settings()
-	_build_ui()
-	_start_game()
+	_show_screen("menu")
 	get_window().size_changed.connect(_on_window_resized)
 
 
@@ -106,6 +112,11 @@ func _on_window_resized() -> void:
 		return
 	portrait = p
 	_apply_orientation_settings()
+	_rebuild()
+
+
+## Throws the current screen away and builds it again (screen change or window rotation).
+func _rebuild() -> void:
 	if ui_root != null:
 		remove_child(ui_root)
 		ui_root.queue_free()
@@ -113,10 +124,16 @@ func _on_window_resized() -> void:
 	fortresses = [null, null]
 	inn_panel = null
 	preview = null
+	confirm_panel = null
 	selected = -1
 	_build_ui()
-	if state != null:
+	if screen == "game" and state != null:
 		_refresh(true)
+
+
+func _show_screen(name: String) -> void:
+	screen = name
+	_rebuild()
 
 
 # ---------------------------------------------------------------- UI building
@@ -127,9 +144,13 @@ func _build_ui() -> void:
 	ui_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var bg := ColorRect.new()
-	bg.color = BG_COLOR
+	bg.color = BG_COLOR if screen == "game" else _splash_bg()
 	ui_root.add_child(bg)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	if screen != "game":
+		_build_splash()
+		return
 
 	var margin := MarginContainer.new()
 	ui_root.add_child(margin)
@@ -212,9 +233,9 @@ func _make_actions_row() -> HBoxContainer:
 	actions.add_theme_constant_override("separation", 24 if not portrait else 16)
 	var bw: float = 330.0 if portrait else 240.0
 
-	var new_btn := _make_action_button("NEW GAME", Color("#B14DFF"), bw)
-	new_btn.pressed.connect(_start_game)
-	actions.add_child(new_btn)
+	var menu_btn := _make_action_button("MENU", Color("#B14DFF"), bw)
+	menu_btn.pressed.connect(_ask_leave_run)
+	actions.add_child(menu_btn)
 
 	var inn_btn := _make_action_button("INN INFO", Color("#FFD400"), bw)
 	inn_btn.pressed.connect(_toggle_inn_panel)
@@ -236,7 +257,7 @@ func _make_fortress(pi: int) -> Control:
 func _make_resource_column(pi: int) -> VBoxContainer:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 10)
-	col.add_child(_label(GameState.PLAYER_NAMES[pi].to_upper(), 30, _side_color(pi)))
+	col.add_child(_label(_side_name(pi), 30, _side_color(pi)))
 
 	var refs := {}
 	for c in GameState.COLORS:
@@ -263,7 +284,7 @@ func _make_resource_column(pi: int) -> VBoxContainer:
 func _make_resource_row(pi: int) -> VBoxContainer:
 	var wrap := VBoxContainer.new()
 	wrap.add_theme_constant_override("separation", 6)
-	wrap.add_child(_label(GameState.PLAYER_NAMES[pi].to_upper(), 28, _side_color(pi)))
+	wrap.add_child(_label(_side_name(pi), 28, _side_color(pi)))
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
@@ -300,6 +321,12 @@ func _gen_label(font_size: int) -> Label:
 	gen_l.add_theme_color_override("font_outline_color", TEXT_DARK)
 	gen_l.add_theme_constant_override("outline_size", 10)
 	return gen_l
+
+
+func _side_name(pi: int) -> String:
+	if pi == 0:
+		return "YOU"
+	return str(current_inn.get("champion", "Enemy")).to_upper()
 
 
 func _side_color(pi: int) -> Color:
@@ -393,9 +420,20 @@ func _card_style(col: Color, is_selected: bool, hover: bool) -> StyleBoxFlat:
 
 ## One card: name, icon, effect text, cost. Used for the hand (full size) and the
 ## recent-plays strip (compact).
-func _make_card(id: String, compact: bool, is_selected: bool, k: float = 1.0) -> Button:
+func _card_col(color_name: String) -> Color:
+	if RES_COLORS.has(color_name):
+		return RES_COLORS[color_name]
+	if color_name == "white":
+		return Color("#F4F4F8")
+	return Color("#2B2B33")
+
+
+## cost_value < 0 shows the card's printed cost; otherwise what it costs this player.
+func _make_card(id: String, compact: bool, is_selected: bool, k: float = 1.0, cost_value: int = -1) -> Button:
 	var card: Dictionary = db.get_card(id)
-	var col: Color = RES_COLORS[str(card["color"])]
+	var col: Color = _card_col(str(card["color"]))
+	var dark_card: bool = str(card["color"]) == "black"
+	var ink_col: Color = LIGHT_TEXT if dark_card else TEXT_DARK
 	var text: String = db.describe(id)
 	var long_text: bool = text.length() > 45
 
@@ -421,12 +459,12 @@ func _make_card(id: String, compact: bool, is_selected: bool, k: float = 1.0) ->
 	mc.add_child(vb)
 
 	var name_px: int = _px(17, 22) if compact else _px(24, 30)
-	vb.add_child(_label(str(card["name"]), int(name_px * k), TEXT_DARK))
+	vb.add_child(_label(str(card["name"]), int(name_px * k), ink_col))
 
 	var icon := CardIcon.new()
 	icon.icon_key = str(card["icon"])
-	icon.ink = TEXT_DARK
-	icon.paper = col.lightened(0.55)
+	icon.ink = LIGHT_TEXT if dark_card else TEXT_DARK
+	icon.paper = Color("#5A5A68") if dark_card else col.lightened(0.55)
 	var icon_px: int
 	if compact:
 		icon_px = _px(56, 60) if long_text else _px(72, 80)
@@ -442,7 +480,7 @@ func _make_card(id: String, compact: bool, is_selected: bool, k: float = 1.0) ->
 		desc_px = _px(12, 14) if long_text else _px(14, 18)
 	else:
 		desc_px = _px(17, 26) if long_text else _px(20, 30)
-	var desc := _label(text, int(desc_px * k), TEXT_DARK)
+	var desc := _label(text, int(desc_px * k), ink_col)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -451,8 +489,14 @@ func _make_card(id: String, compact: bool, is_selected: bool, k: float = 1.0) ->
 	var badge := PanelContainer.new()
 	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	badge.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	badge.add_theme_stylebox_override("panel", _panel_style(TEXT_DARK, 20, 6))
-	var cost_l := _label(str(int(card["cost"])), int((_px(16, 20) if compact else _px(26, 34)) * k), col.lightened(0.4))
+	badge.add_theme_stylebox_override("panel", _panel_style(LIGHT_TEXT if dark_card else TEXT_DARK, 20, 6))
+	var shown_cost: int = int(card["cost"]) if cost_value < 0 else cost_value
+	var cost_col: Color = TEXT_DARK if dark_card else col.lightened(0.4)
+	if cost_value >= 0 and cost_value < int(card["cost"]):
+		cost_col = Color("#7CFF9B")
+	elif cost_value > int(card["cost"]):
+		cost_col = Color("#FF9A9A")
+	var cost_l := _label(str(shown_cost), int((_px(16, 20) if compact else _px(26, 34)) * k), cost_col)
 	cost_l.custom_minimum_size = Vector2((_px(26, 32) if compact else _px(40, 52)) * k, 0)
 	badge.add_child(cost_l)
 	vb.add_child(badge)
@@ -465,7 +509,7 @@ func _make_history_entry(entry: Dictionary, is_latest: bool) -> VBoxContainer:
 	var who: int = int(entry["who"])
 	var verb: String = "discarded" if entry["discarded"] else "played"
 	v.add_child(_label("%s %s" % [GameState.PLAYER_NAMES[who], verb], _px(20, 22), _side_color(who)))
-	var card := _make_card(str(entry["id"]), true, false)
+	var card := _make_card(str(entry["id"]), true, false, 1.0, state.card_cost(who, str(entry["id"])))
 	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if entry["discarded"]:
 		card.modulate = Color(1, 1, 1, 0.55)
@@ -476,16 +520,34 @@ func _make_history_entry(entry: Dictionary, is_latest: bool) -> VBoxContainer:
 
 # ------------------------------------------------------------------ flow
 
-func _start_game() -> void:
+## Builds the next game of the run (inn, champion, upgrades) without showing it yet.
+func _prepare_game() -> void:
 	game_id += 1
-	current_inn = inn_db.pick_random(inn_rng, str(current_inn.get("id", "")))
+	current_inn = inn_db.pick_unused(inn_rng, run.used_inns)
+	run.used_inns.append(str(current_inn["id"]))
 	state = GameState.new(db, cfg)
 	state.inn = current_inn
+	state.mods = run.mods()
 	state.setup()
-	_close_inn_panel()
-	_close_preview()
+	ai = ChampionAI.new(run.enemy_randomness())
 	selected = -1
-	_refresh(true)
+
+
+func _start_run() -> void:
+	run = RunState.new()
+	_prepare_game()
+	_show_screen("intro")
+
+
+func _to_menu() -> void:
+	game_id += 1  # stops any pending enemy turn or game-over timer
+	_show_screen("menu")
+
+
+func _begin_fight() -> void:
+	_show_screen("game")
+	if state.winner != -1:
+		_game_over()
 
 
 func _on_card_pressed(i: int) -> void:
@@ -522,7 +584,9 @@ func _discard_selected() -> void:
 
 func _after_player_action() -> void:
 	_refresh()
-	if state.winner == -1 and state.current == 1:
+	if state.winner != -1:
+		_game_over()
+	elif state.current == 1:
 		_run_enemy_turn()
 
 
@@ -534,6 +598,21 @@ func _run_enemy_turn() -> void:
 			return
 		ai.act(state)
 		_refresh()
+	if my_game == game_id and state.winner != -1:
+		_game_over()
+
+
+## Lets the player see the final board for a moment, then shows the win or lose screen.
+func _game_over() -> void:
+	var my_game: int = game_id
+	await get_tree().create_timer(GAME_OVER_DELAY).timeout
+	if my_game != game_id or screen != "game":
+		return
+	if state.winner == 0:
+		run.games_won += 1
+		_show_screen("win")
+	else:
+		_show_screen("lose")
 
 
 # ---------------------------------------------------------------- display
@@ -547,13 +626,14 @@ func _clear_children(node: Node) -> void:
 func _refresh(instant: bool = false) -> void:
 	for pi in 2:
 		var p: Dictionary = state.players[pi]
+		fortresses[pi].max_units = maxf(56.0, float(int(state.win_tower[pi])) * 1.12)
 		fortresses[pi].set_values(int(p["tower"]), int(p["wall"]), instant)
 		for c in GameState.COLORS:
 			var refs: Dictionary = res_labels[pi][c]
 			refs["gen"].text = "+%d" % int(p["gen"][c])
 			refs["stock"].text = "Stock %d" % int(p["stock"][c])
 
-	inn_label.text = str(current_inn.get("name", ""))
+	inn_label.text = "%s\nWin: Tower %d / Stock %d" % [str(current_inn.get("name", "")), int(state.win_tower[1]), int(state.win_stock[1]["red"])]
 
 	if state.winner == 0:
 		turn_label.text = "YOU WIN!  %s" % state.win_reason
@@ -576,7 +656,7 @@ func _refresh(instant: bool = false) -> void:
 	_clear_children(hand_box)
 	var hand: Array = state.players[0]["hand"]
 	for i in hand.size():
-		var b := _make_card(str(hand[i]), false, i == selected)
+		var b := _make_card(str(hand[i]), false, i == selected, 1.0, state.card_cost(0, str(hand[i])))
 		if not state.can_afford(0, i):
 			b.modulate = Color(1, 1, 1, 0.45)
 		b.pressed.connect(_on_card_pressed.bind(i))
@@ -632,25 +712,27 @@ func _toggle_inn_panel() -> void:
 	blurb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(blurb)
 
-	var fs: int = _px(32, 40)
+	var fs: int = _px(32, 34)
 	var grid := GridContainer.new()
-	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 40)
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", _px(40, 26))
 	grid.add_theme_constant_override("v_separation", 12)
 	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	v.add_child(grid)
 	grid.add_child(_label("", fs, Color.WHITE))
 	grid.add_child(_label("Generator", fs, Color.WHITE))
 	grid.add_child(_label("Stockpile", fs, Color.WHITE))
+	grid.add_child(_label("You win at", fs, NAME_COLOR))
 	for c in GameState.COLORS:
 		grid.add_child(_label(str(RES_NAMES[c]), fs, RES_COLORS[c]))
 		grid.add_child(_label("+%d" % int(current_inn["gen"][c]), fs, Color.WHITE))
 		grid.add_child(_label("%d" % int(current_inn["stock"][c]), fs, Color.WHITE))
+		grid.add_child(_label("%d" % int(state.win_stock[0][c]), fs, NAME_COLOR))
 
 	var fort := _label("Tower %d    Wall %d" % [int(current_inn["tower"]), int(current_inn["wall"])], fs, NAME_COLOR)
 	fort.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(fort)
-	var rules := _label("Both sides start the same.\nWin: Tower %d, destroy the enemy Tower, or any stockpile %d." % [int(cfg["win_tower"]), int(cfg["win_resource"])], _px(24, 30), Color("#D8C8FF"))
+	var rules := _label("Champion: %s. Both sides start the same, apart from your upgrades.\nYou win with Tower %d, by destroying the enemy Tower, or when a stockpile reaches its number." % [str(current_inn["champion"]), int(state.win_tower[0])], _px(24, 30), Color("#D8C8FF"))
 	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	rules.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(rules)
@@ -706,7 +788,7 @@ func _open_preview() -> void:
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	center.add_child(v)
 
-	var big := _make_card(id, false, true, 2.0 if portrait else 1.55)
+	var big := _make_card(id, false, true, 2.0 if portrait else 1.55, state.card_cost(0, id))
 	if not affordable:
 		big.modulate = Color(0.62, 0.62, 0.62, 1.0)
 	big.pressed.connect(_play_selected)
@@ -721,3 +803,220 @@ func _open_preview() -> void:
 	discard.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	discard.pressed.connect(_discard_selected)
 	v.add_child(discard)
+
+
+# ------------------------------------------------------------------ splash screens
+
+func _splash_bg() -> Color:
+	match screen:
+		"win":
+			return Color("#0B4A22")
+		"lose":
+			return Color("#5A0A1E")
+		"victory":
+			return Color("#5A3300")
+		"upgrade":
+			return Color("#1A0A4D")
+		"intro":
+			return Color("#1B0A52")
+	return Color("#2A0F66")
+
+
+func _splash_column() -> VBoxContainer:
+	var center := CenterContainer.new()
+	ui_root.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 34 if portrait else 26)
+	center.add_child(v)
+	return v
+
+
+func _wrap_label(text: String, font_size: int, col: Color) -> Label:
+	var l := _label(text, font_size, col)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(940 if portrait else 1500, 0)
+	return l
+
+
+func _splash_button(text: String, col: Color, callback: Callable) -> Button:
+	var b := _make_action_button(text, col, 560 if portrait else 440)
+	b.custom_minimum_size.y = 120 if portrait else 100
+	b.add_theme_font_size_override("font_size", 54 if portrait else 44)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(callback)
+	return b
+
+
+func _upgrade_names() -> String:
+	if run.upgrades.is_empty():
+		return "No upgrades yet"
+	var names: Array = []
+	for id in run.upgrades:
+		names.append(str(RunState.UPGRADES[id]["name"]))
+	return "Upgrades: " + ", ".join(names)
+
+
+func _stock_win_text() -> String:
+	var t: Dictionary = state.win_stock[0]
+	if int(t["red"]) == int(t["blue"]) and int(t["blue"]) == int(t["green"]):
+		return "any stockpile %d" % int(t["red"])
+	return "Stone %d / Mana %d / Troops %d" % [int(t["red"]), int(t["blue"]), int(t["green"])]
+
+
+func _build_splash() -> void:
+	var v := _splash_column()
+	match screen:
+		"menu":
+			v.add_child(_wrap_label("CARD DUEL", _px(170, 150), NAME_COLOR))
+			v.add_child(_wrap_label("A roguelike card duel", _px(48, 54), ENEMY_COLOR))
+			v.add_child(_wrap_label("Beat %d inn champions in a row.\nPick an upgrade after every win.\nLose once and the run is over." % RunState.GAMES_TO_WIN, _px(38, 44), Color("#D8C8FF")))
+			v.add_child(_splash_button("NEW RUN", Color("#21D45B"), _start_run))
+		"intro":
+			v.add_child(_wrap_label("GAME %d OF %d" % [run.game_number(), RunState.GAMES_TO_WIN], _px(44, 52), ENEMY_COLOR))
+			v.add_child(_wrap_label(str(current_inn["name"]), _px(100, 90), NAME_COLOR))
+			v.add_child(_wrap_label(str(current_inn["blurb"]), _px(34, 40), Color("#D8C8FF")))
+			v.add_child(_wrap_label("Champion: %s" % str(current_inn["champion"]), _px(60, 64), ENEMY_COLOR))
+			var p: Dictionary = state.players[0]
+			var info: String = "You start with Tower %d, Wall %d.\nGenerators: Stone +%d, Mana +%d, Troops +%d.\nYou win with Tower %d or %s." % [
+				int(p["tower"]), int(p["wall"]), int(p["gen"]["red"]), int(p["gen"]["blue"]), int(p["gen"]["green"]),
+				int(state.win_tower[0]), _stock_win_text()]
+			v.add_child(_wrap_label(info, _px(36, 40), Color.WHITE))
+			v.add_child(_wrap_label(_upgrade_names(), _px(30, 34), NAME_COLOR))
+			v.add_child(_splash_button("FIGHT!", Color("#21D45B"), _begin_fight))
+		"win":
+			v.add_child(_wrap_label("VICTORY!", _px(170, 150), NAME_COLOR))
+			v.add_child(_wrap_label("You defeated %s at %s." % [str(current_inn["champion"]), str(current_inn["name"])], _px(50, 54), Color.WHITE))
+			v.add_child(_wrap_label(state.win_reason, _px(36, 40), Color("#BFFFD2")))
+			v.add_child(_wrap_label("Games won: %d of %d" % [run.games_won, RunState.GAMES_TO_WIN], _px(48, 52), ENEMY_COLOR))
+			v.add_child(_splash_button("CONTINUE", Color("#FFD400"), _after_win))
+		"upgrade":
+			v.add_child(_wrap_label("CHOOSE AN UPGRADE", _px(100, 84), NAME_COLOR))
+			v.add_child(_wrap_label("It lasts for the rest of the run.", _px(38, 44), Color("#D8C8FF")))
+			var options: BoxContainer = VBoxContainer.new() if portrait else HBoxContainer.new()
+			options.add_theme_constant_override("separation", 24)
+			options.alignment = BoxContainer.ALIGNMENT_CENTER
+			v.add_child(options)
+			for id in upgrade_offer:
+				options.add_child(_make_upgrade_button(str(id)))
+		"lose":
+			v.add_child(_wrap_label("DEFEAT", _px(170, 150), Color("#FF4D6D")))
+			v.add_child(_wrap_label("%s of %s beat you." % [str(current_inn["champion"]), str(current_inn["name"])], _px(50, 54), Color.WHITE))
+			v.add_child(_wrap_label(state.win_reason, _px(36, 40), Color("#FFC2CC")))
+			v.add_child(_wrap_label("You won %d of %d games." % [run.games_won, RunState.GAMES_TO_WIN], _px(48, 52), ENEMY_COLOR))
+			if not run.upgrades.is_empty():
+				v.add_child(_wrap_label(_upgrade_names(), _px(30, 34), NAME_COLOR))
+			v.add_child(_splash_button("MAIN MENU", Color("#B14DFF"), _to_menu))
+		"victory":
+			v.add_child(_wrap_label("RUN COMPLETE!", _px(150, 120), NAME_COLOR))
+			v.add_child(_wrap_label("You beat all %d inn champions." % RunState.GAMES_TO_WIN, _px(52, 56), Color.WHITE))
+			v.add_child(_wrap_label(_upgrade_names(), _px(30, 34), Color("#FFE9A6")))
+			v.add_child(_splash_button("MAIN MENU", Color("#B14DFF"), _to_menu))
+
+
+func _after_win() -> void:
+	if run.is_complete():
+		_show_screen("victory")
+	else:
+		upgrade_offer = run.offer(inn_rng)
+		_show_screen("upgrade")
+
+
+func _pick_upgrade(id: String) -> void:
+	run.add_upgrade(id)
+	_prepare_game()
+	_show_screen("intro")
+
+
+func _upgrade_color(id: String) -> Color:
+	var c: String = str(RunState.UPGRADES[id]["color"])
+	if c != "":
+		return RES_COLORS[c]
+	match id:
+		"fortify":
+			return Color("#FF9F1C")
+		"lean":
+			return Color("#19D3FF")
+	return Color("#B14DFF")
+
+
+func _make_upgrade_button(id: String) -> Button:
+	var col: Color = _upgrade_color(id)
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(940, 330) if portrait else Vector2(540, 440)
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_stylebox_override("normal", _card_style(col, false, false))
+	b.add_theme_stylebox_override("hover", _card_style(col, false, true))
+	b.add_theme_stylebox_override("pressed", _card_style(col, true, true))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+
+	var mc := MarginContainer.new()
+	mc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for side in ["left", "right", "top", "bottom"]:
+		mc.add_theme_constant_override("margin_" + side, 24)
+	b.add_child(mc)
+	mc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 16)
+	mc.add_child(vb)
+	var title := _label(str(RunState.UPGRADES[id]["name"]), _px(46, 52), TEXT_DARK)
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(title)
+	var desc := _label(str(RunState.UPGRADES[id]["desc"]), _px(30, 34), TEXT_DARK)
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(desc)
+	b.pressed.connect(_pick_upgrade.bind(id))
+	return b
+
+
+# ------------------------------------------------------------------ leave-run confirmation
+
+func _close_confirm() -> void:
+	if confirm_panel != null and is_instance_valid(confirm_panel):
+		confirm_panel.queue_free()
+	confirm_panel = null
+
+
+## The MENU button sits next to the hand, so ask before throwing the run away.
+func _ask_leave_run() -> void:
+	if confirm_panel != null and is_instance_valid(confirm_panel):
+		return
+	confirm_panel = Control.new()
+	ui_root.add_child(confirm_panel)
+	confirm_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.0, 0.1, 0.85)
+	confirm_panel.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed:
+			_close_confirm())
+
+	var center := CenterContainer.new()
+	confirm_panel.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(900 if portrait else 760, 0)
+	panel.add_theme_stylebox_override("panel", _panel_style(STAGE_COLOR, 24, 40))
+	center.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 28)
+	panel.add_child(v)
+	v.add_child(_label("Abandon this run?", _px(56, 64), NAME_COLOR))
+	v.add_child(_label("Your progress and upgrades are lost.", _px(32, 38), Color("#D8C8FF")))
+	var keep := _make_action_button("KEEP PLAYING", Color("#21D45B"), 520 if portrait else 420)
+	keep.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	keep.pressed.connect(_close_confirm)
+	v.add_child(keep)
+	var leave := _make_action_button("ABANDON RUN", Color("#FF4D6D"), 520 if portrait else 420)
+	leave.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	leave.pressed.connect(_to_menu)
+	v.add_child(leave)

@@ -22,3 +22,14 @@ func pick_random(rng: RandomNumberGenerator, exclude_id: String = "") -> Diction
 	if pool.is_empty():
 		pool = inns
 	return pool[rng.randi_range(0, pool.size() - 1)]
+
+
+## Random inn that is not in used_ids (a run never repeats an inn). Falls back to any inn.
+func pick_unused(rng: RandomNumberGenerator, used_ids: Array) -> Dictionary:
+	var pool: Array = []
+	for inn in inns:
+		if not used_ids.has(str(inn["id"])):
+			pool.append(inn)
+	if pool.is_empty():
+		pool = inns
+	return pool[rng.randi_range(0, pool.size() - 1)]

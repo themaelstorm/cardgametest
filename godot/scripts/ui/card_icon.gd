@@ -315,3 +315,19 @@ func _icon_sword() -> void:
 func _icon_axe() -> void:
 	_line(30, 92, 66, 22, 8.0)
 	_poly([52, 12, 88, 22, 84, 52, 60, 44], ink)
+
+
+# ---------------------------------------------------------------- special icons
+
+func _icon_sun() -> void:
+	_circ(50, 50, 18, ink)
+	for i in 8:
+		var a: float = TAU * float(i) / 8.0
+		_line(50.0 + cos(a) * 27.0, 50.0 + sin(a) * 27.0, 50.0 + cos(a) * 41.0, 50.0 + sin(a) * 41.0, 6.0)
+
+
+func _icon_curse() -> void:
+	_circ(50, 50, 32, ink)
+	_circ(50, 50, 22, paper)
+	_circ(50, 50, 7, ink)
+	_line(26, 74, 74, 26, 9.0)

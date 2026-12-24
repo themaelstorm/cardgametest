@@ -31,6 +31,16 @@ var turn_count: int = 0
 ## Optional Inn (see data/inns.json). When set before setup(), its values replace the
 ## starting tower, wall, generators and stockpiles from config.json for both players.
 var inn: Dictionary = {}
+## Run upgrades for the human player (player 0). Built by RunState.mods().
+##   wall_mult / tower_mult  multiply the starting Wall / Tower
+##   gen_delta               added to every starting generator (never below 0)
+##   halvings                each one halves the stock needed to win (per colour)
+##   cost_mods               [{"color": "red"}, ...]: that colour costs half, the others +1.5
+##   extra_cards             card ids added to the player's draw pool
+var mods: Dictionary = {}
+## Win thresholds per player, set by setup().
+var win_tower: Array = [50, 50]
+var win_stock: Array = [{}, {}]
 
 
 ## p_seed = 0 means a random seed. Any other value makes the game replayable.
@@ -45,6 +55,8 @@ func _init(p_db, p_cfg: Dictionary, p_seed: int = 0) -> void:
 
 func setup() -> void:
 	players = [_new_player(), _new_player()]
+	_apply_win_thresholds()
+	_apply_mods()
 	for pi in 2:
 		fill_hand(pi)
 	current = 0
@@ -75,14 +87,59 @@ func _new_player() -> Dictionary:
 	}
 
 
-func draw_card() -> String:
-	return str(db.ids[rng.randi_range(0, db.ids.size() - 1)])
+## Win thresholds: the inn decides (config.json is the fallback). Run upgrades make
+## the player's stockpile win easier: each halving cuts the distance from the inn's
+## starting stock to the target in half, per colour.
+func _apply_win_thresholds() -> void:
+	var tower_target: int = int(inn.get("win_tower", cfg["win_tower"]))
+	var stock_target: int = int(inn.get("win_stock", cfg["win_resource"]))
+	win_tower = [tower_target, tower_target]
+	win_stock = [{}, {}]
+	var halvings: int = int(mods.get("halvings", 0))
+	for c in COLORS:
+		var start: int = int(inn["stock"][c]) if not inn.is_empty() else int(cfg["starting_stock"])
+		win_stock[1][c] = stock_target
+		var distance: float = float(stock_target - start)
+		win_stock[0][c] = start + maxi(1, roundi(distance / pow(2.0, halvings)))
+
+
+func _apply_mods() -> void:
+	if mods.is_empty():
+		return
+	var p: Dictionary = players[0]
+	p["wall"] = maxi(0, roundi(float(p["wall"]) * float(mods.get("wall_mult", 1.0))))
+	p["tower"] = maxi(1, roundi(float(p["tower"]) * float(mods.get("tower_mult", 1.0))))
+	for c in COLORS:
+		p["gen"][c] = maxi(0, int(p["gen"][c]) + int(mods.get("gen_delta", 0)))
+
+
+## What a card costs this player right now (run upgrades change the human's costs).
+func card_cost(pi: int, id: String) -> int:
+	var card: Dictionary = db.get_card(id)
+	var base: int = int(card["cost"])
+	var color: String = str(card["color"])
+	if pi != 0 or base <= 0 or not COLORS.has(color):
+		return base
+	var f: float = float(base)
+	for m in mods.get("cost_mods", []):
+		if str(m["color"]) == color:
+			f *= 0.5
+		else:
+			f += 1.5
+	return maxi(1, roundi(f))
+
+
+func draw_card(pi: int = 1) -> String:
+	var pool: Array = db.ids
+	if pi == 0 and not mods.get("extra_cards", []).is_empty():
+		pool = db.ids + mods["extra_cards"]
+	return str(pool[rng.randi_range(0, pool.size() - 1)])
 
 
 func fill_hand(pi: int) -> void:
 	var hand: Array = players[pi]["hand"]
 	while hand.size() < int(cfg["hand_size"]):
-		hand.append(draw_card())
+		hand.append(draw_card(pi))
 
 
 ## Start of turn: the current player gains each resource equal to its generator.
@@ -92,6 +149,7 @@ func start_turn() -> void:
 	for c in COLORS:
 		p["stock"][c] = int(p["stock"][c]) + int(p["gen"][c])
 	_log("--- %s turn ---" % TURN_NAMES[current])
+	_play_cursed(current)
 	check_victory()
 
 
@@ -99,6 +157,9 @@ func start_turn() -> void:
 func clone():
 	var s = get_script().new(db, cfg, 1)
 	s.inn = inn
+	s.mods = mods
+	s.win_tower = win_tower.duplicate()
+	s.win_stock = win_stock.duplicate(true)
 	s.players = players.duplicate(true)
 	s.current = current
 	s.winner = winner
@@ -121,7 +182,42 @@ func can_afford(pi: int, hand_index: int) -> bool:
 	if hand_index < 0 or hand_index >= hand.size():
 		return false
 	var card: Dictionary = db.get_card(hand[hand_index])
-	return int(players[pi]["stock"][card["color"]]) >= int(card["cost"])
+	var cost: int = card_cost(pi, str(hand[hand_index]))
+	if cost <= 0:
+		return true
+	return int(players[pi]["stock"][card["color"]]) >= cost
+
+
+## Cursed cards in hand play themselves, free, at the start of that player's turn.
+## They do not use up the turn.
+func _play_cursed(pi: int) -> void:
+	var guard: int = 0
+	while guard < 20:
+		guard += 1
+		var hand: Array = players[pi]["hand"]
+		var found: int = -1
+		for i in hand.size():
+			if db.get_card(hand[i]).get("cursed", false):
+				found = i
+				break
+		if found == -1:
+			return
+		var card_id: String = hand[found]
+		var card: Dictionary = db.get_card(card_id)
+		hand.remove_at(found)
+		play_history.append({"who": pi, "id": card_id, "discarded": false})
+		_log("%s: %s plays itself" % [PLAYER_NAMES[pi], card["name"]])
+		var effects: Array = card["effects"]
+		var active: Array = []
+		for e in effects:
+			active.append(_cond_ok(pi, e))
+		for i in effects.size():
+			if active[i]:
+				apply_effect(pi, effects[i])
+		fill_hand(pi)
+		check_victory()
+		if winner != -1:
+			return
 
 
 ## Plays a card for the current player. Returns false if the move is illegal.
@@ -137,7 +233,9 @@ func play_card(hand_index: int) -> bool:
 	var card_id: String = hand[hand_index]
 	var card: Dictionary = db.get_card(card_id)
 	var color: String = card["color"]
-	p["stock"][color] = int(p["stock"][color]) - int(card["cost"])
+	var cost: int = card_cost(actor, card_id)
+	if cost > 0:
+		p["stock"][color] = int(p["stock"][color]) - cost
 	hand.remove_at(hand_index)
 	play_history.append({"who": actor, "id": card_id, "discarded": false})
 	_log("%s played: %s" % [PLAYER_NAMES[actor], card["name"]])
@@ -285,12 +383,12 @@ func check_victory() -> void:
 	var order: Array = [current, 1 - current]
 	for pi in order:
 		var p: Dictionary = players[pi]
-		if int(p["tower"]) >= int(cfg["win_tower"]):
-			_set_winner(pi, "Tower built to %d" % int(cfg["win_tower"]))
+		if int(p["tower"]) >= int(win_tower[pi]):
+			_set_winner(pi, "Tower built to %d" % int(win_tower[pi]))
 			return
 		for c in COLORS:
-			if int(p["stock"][c]) >= int(cfg["win_resource"]):
-				_set_winner(pi, "%s stockpile reached %d" % [c.capitalize(), int(cfg["win_resource"])])
+			if int(p["stock"][c]) >= int(win_stock[pi][c]):
+				_set_winner(pi, "%s stockpile reached %d" % [c.capitalize(), int(win_stock[pi][c])])
 				return
 	for pi in order:
 		if int(players[pi]["tower"]) <= 0:

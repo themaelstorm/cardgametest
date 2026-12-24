@@ -5,6 +5,8 @@ extends SceneTree
 
 const DataLoader = preload("res://scripts/logic/data_loader.gd")
 const InnDB = preload("res://scripts/logic/inn_db.gd")
+const RunState = preload("res://scripts/logic/run_state.gd")
+const ChampionAI = preload("res://scripts/logic/champion_ai.gd")
 const CardDB = preload("res://scripts/logic/card_db.gd")
 const GameState = preload("res://scripts/logic/game_state.gd")
 const RandomAI = preload("res://scripts/logic/random_ai.gd")
@@ -190,7 +192,7 @@ func _init() -> void:
 
 	# Inns: data valid, values reach both players, picks never repeat back to back.
 	var inn_db = InnDB.new()
-	check(inn_db.inns.size() == 3, "3 inns loaded, got %d" % inn_db.inns.size())
+	check(inn_db.inns.size() == 5, "5 inns loaded, got %d" % inn_db.inns.size())
 	var inn_rng := RandomNumberGenerator.new()
 	inn_rng.seed = 99
 	for inn in inn_db.inns:
@@ -224,6 +226,98 @@ func _init() -> void:
 		var picked: Dictionary = inn_db.pick_random(inn_rng, last_id)
 		check(str(picked["id"]) != last_id, "inn pick repeats")
 		last_id = str(picked["id"])
+
+	# Run upgrades and special cards.
+	var anvil: Dictionary = {}
+	for inn in inn_db.inns:
+		if str(inn["id"]) == "rusty_anvil":
+			anvil = inn
+	var run = RunState.new()
+	run.add_upgrade("fortify")
+	run.add_upgrade("lean")
+	run.add_upgrade("cost_red")
+	var sm = GameState.new(db, cfg, 51)
+	sm.inn = anvil
+	sm.mods = run.mods()
+	sm.setup()
+	check(int(sm.players[0]["tower"]) == 18, "fortify halves tower (17.5 rounds to 18): %d" % int(sm.players[0]["tower"]))
+	check(int(sm.players[0]["wall"]) == 40, "fortify doubles wall")
+	check(int(sm.players[1]["tower"]) == 35 and int(sm.players[1]["wall"]) == 20, "enemy start values untouched")
+	check(int(sm.players[0]["gen"]["red"]) == 2 and int(sm.players[0]["gen"]["blue"]) == 0, "lean: -1 gen, floored at 0")
+	check(int(sm.win_stock[0]["red"]) == 33 and int(sm.win_stock[0]["blue"]) == 31, "lean halves the stock distance: %s" % str(sm.win_stock[0]))
+	check(int(sm.win_stock[1]["red"]) == 60, "enemy stock target unchanged")
+	check(sm.card_cost(0, "stonecutters") == 3, "red half cost: 5 -> 3, got %d" % sm.card_cost(0, "stonecutters"))
+	check(sm.card_cost(0, "mana_lance") == 8, "blue +1.5: 6 -> 8, got %d" % sm.card_cost(0, "mana_lance"))
+	check(sm.card_cost(0, "scrap_haul") == 1, "half cost never below 1")
+	check(sm.card_cost(1, "stonecutters") == 5, "enemy costs untouched")
+	var offer: Array = run.offer(inn_rng)
+	check(offer.size() == 3 and offer[0] != offer[1] and offer[1] != offer[2] and offer[0] != offer[2], "offer: 3 distinct upgrades")
+	check(run.enemy_randomness() > run.enemy_randomness() - 1.0, "enemy randomness defined")
+
+	var sp = GameState.new(db, cfg, 52)
+	sp.mods = {"extra_cards": ["dawn_boon", "dusk_curse"]}
+	sp.setup()
+	sp.players[0]["hand"][0] = "dawn_boon"
+	for c in GameState.COLORS:
+		sp.players[0]["stock"][c] = 0
+	sp.current = 0
+	check(sp.can_afford(0, 0), "dawn boon is free")
+	var gens_before: int = int(sp.players[0]["gen"]["red"])
+	check(sp.play_card(0) and int(sp.players[0]["gen"]["red"]) == gens_before + 1, "dawn boon: +1 gen")
+	var sc = GameState.new(db, cfg, 53)
+	sc.setup()
+	sc.players[0]["hand"][0] = "dusk_curse"
+	for c in GameState.COLORS:
+		sc.players[0]["stock"][c] = 10
+	sc.current = 1
+	sc.end_turn()
+	check(sc.current == 0, "turn passed to the player")
+	check(int(sc.players[0]["stock"]["red"]) == 10 + int(cfg["starting_gen"]) - 5, "dusk curse played itself: red stock %d" % int(sc.players[0]["stock"]["red"]))
+	check(not sc.players[0]["hand"].has("dusk_curse") and sc.players[0]["hand"].size() == int(cfg["hand_size"]), "cursed card left the hand, hand refilled")
+	check(sc.play_history.size() > 0 and str(sc.play_history[sc.play_history.size() - 1]["id"]) == "dusk_curse", "curse is in the play history")
+	var plain = GameState.new(db, cfg, 54)
+	plain.setup()
+	var seen_special: bool = false
+	for k in 3000:
+		var drawn: String = plain.draw_card(0)
+		if drawn == "dawn_boon" or drawn == "dusk_curse":
+			seen_special = true
+	check(not seen_special, "special cards are not drawn without the upgrade")
+	var seen_with: bool = false
+	for k in 3000:
+		var drawn2: String = sp.draw_card(0)
+		if drawn2 == "dawn_boon":
+			seen_with = true
+	check(seen_with, "special cards are drawn with the upgrade")
+	var seen_enemy: bool = false
+	for k in 3000:
+		if sp.draw_card(1) == "dusk_curse":
+			seen_enemy = true
+	check(not seen_enemy, "enemy never draws special cards")
+
+	# Champion AI beats the random AI.
+	var champ_wins: int = 0
+	var champ_games: int = 0
+	for inn in inn_db.inns:
+		for k in 80:
+			var sg2 = GameState.new(db, cfg, k + 9000)
+			sg2.inn = inn
+			sg2.setup()
+			var rnd = RandomAI.new()
+			var champ = ChampionAI.new(0.0)
+			var g3: int = 0
+			while sg2.winner == -1 and g3 < 2000:
+				if sg2.current == 0:
+					rnd.act(sg2)
+				else:
+					champ.act(sg2)
+				g3 += 1
+			check(sg2.winner != -1, "champion game finished")
+			champ_games += 1
+			if sg2.winner == 1:
+				champ_wins += 1
+	print("Champion (second player) beat random AI in %d of %d games" % [champ_wins, champ_games])
+	check(champ_wins * 100 >= champ_games * 62, "champion (moving second) wins at least 62%% against random: %d/%d" % [champ_wins, champ_games])
 
 	# Simulation.
 	var games: int = 1000

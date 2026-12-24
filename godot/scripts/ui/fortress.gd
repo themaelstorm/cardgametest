@@ -2,8 +2,7 @@ extends Control
 ## Draws one player's tower and wall as blocks whose heights follow the values.
 ## The shown heights slide toward the real values, so changes are visible.
 
-const PX_PER_UNIT := 7.0
-const MAX_UNITS := 56.0
+const FULL_HEIGHT_PX := 392.0  # height of a bar at max_units
 const TOWER_W := 130.0
 const WALL_W := 64.0
 const GAP := 14.0
@@ -20,6 +19,8 @@ var facing_right: bool = true
 var body_color: Color = Color("#FF7A1A")
 var roof_color: Color = Color("#FF2D55")
 
+## Value that fills the bar. Set from the inn's tower win value so tall goals still fit.
+var max_units: float = 56.0
 var tower_target: float = 0.0
 var wall_target: float = 0.0
 var tower_shown: float = 0.0
@@ -50,8 +51,9 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	var font: Font = ThemeDB.fallback_font
 	var g: float = size.y - 70.0  # ground line
-	var tower_h: float = clampf(tower_shown, 0.0, MAX_UNITS) * PX_PER_UNIT
-	var wall_h: float = clampf(wall_shown, 0.0, MAX_UNITS) * PX_PER_UNIT
+	var px_per_unit: float = FULL_HEIGHT_PX / max_units
+	var tower_h: float = clampf(tower_shown, 0.0, max_units) * px_per_unit
+	var wall_h: float = clampf(wall_shown, 0.0, max_units) * px_per_unit
 
 	var tower_x: float
 	var wall_x: float

@@ -4,7 +4,10 @@ extends RefCounted
 const DataLoader = preload("res://scripts/logic/data_loader.gd")
 
 var cards: Dictionary = {}
+## Cards that can be drawn by default (36 normal cards).
 var ids: Array = []
+## Run-reward cards (white/black). Only enter a player's deck through upgrades.
+var special_ids: Array = []
 
 
 func _init(path: String = "res://data/cards.json") -> void:
@@ -13,7 +16,10 @@ func _init(path: String = "res://data/cards.json") -> void:
 		return
 	for c in arr:
 		cards[c["id"]] = c
-		ids.append(c["id"])
+		if c.get("special", false):
+			special_ids.append(c["id"])
+		else:
+			ids.append(c["id"])
 
 
 func get_card(id: String) -> Dictionary:
@@ -23,6 +29,8 @@ func get_card(id: String) -> Dictionary:
 ## The text shown on a card face: what the card does, one effect per line.
 func describe(id: String) -> String:
 	var c: Dictionary = cards[id]
+	if c.has("text"):
+		return str(c["text"])
 	var lines: PackedStringArray = []
 	for e in c["effects"]:
 		lines.append(_describe_effect(e))

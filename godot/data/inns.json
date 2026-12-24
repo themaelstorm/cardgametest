@@ -1,8 +1,7 @@
 [
-	{"id": "rusty_anvil", "name": "The Rusty Anvil", "blurb": "A fortified smithy under siege. High tower, thick wall, little income. Expect a long grind.",
-	 "tower": 35, "wall": 20, "gen": {"red": 3, "blue": 1, "green": 1}, "stock": {"red": 6, "blue": 2, "green": 2}},
-	{"id": "gilded_lantern", "name": "The Gilded Lantern", "blurb": "A rich wizards' haunt with no defences. Low tower, no wall, huge income. Over fast.",
-	 "tower": 10, "wall": 0, "gen": {"red": 2, "blue": 5, "green": 3}, "stock": {"red": 4, "blue": 14, "green": 6}},
-	{"id": "sleeping_boar", "name": "The Sleeping Boar", "blurb": "A roadside barracks stuffed with troops. Modest walls, strong green, thin stone.",
-	 "tower": 20, "wall": 8, "gen": {"red": 1, "blue": 2, "green": 4}, "stock": {"red": 2, "blue": 4, "green": 12}}
+	{"id": "gilded_lantern", "name": "The Gilded Lantern", "champion": "Selene", "blurb": "A rich wizards' haunt with no defences. Low tower, no wall, huge income. Over fast.", "tower": 10, "wall": 0, "gen": {"red": 2, "blue": 5, "green": 3}, "stock": {"red": 4, "blue": 14, "green": 6}, "win_tower": 50, "win_stock": 60},
+	{"id": "sleeping_boar", "name": "The Sleeping Boar", "champion": "Old Tusk", "blurb": "A roadside barracks stuffed with troops. Modest walls, strong green, thin stone.", "tower": 20, "wall": 8, "gen": {"red": 1, "blue": 2, "green": 4}, "stock": {"red": 2, "blue": 4, "green": 12}, "win_tower": 50, "win_stock": 60},
+	{"id": "rusty_anvil", "name": "The Rusty Anvil", "champion": "Brogan", "blurb": "A fortified smithy under siege. High tower, thick wall, little income. A long grind.", "tower": 35, "wall": 20, "gen": {"red": 3, "blue": 1, "green": 1}, "stock": {"red": 6, "blue": 2, "green": 2}, "win_tower": 50, "win_stock": 60},
+	{"id": "dragons_purse", "name": "The Dragon's Purse", "champion": "Vask", "blurb": "A hoarder's hall. Everyone is rich, but a stockpile win needs a mountain of coin. Fight for the tower.", "tower": 20, "wall": 10, "gen": {"red": 3, "blue": 3, "green": 3}, "stock": {"red": 10, "blue": 10, "green": 10}, "win_tower": 50, "win_stock": 140},
+	{"id": "skyward_stair", "name": "The Skyward Stair", "champion": "Aurelia", "blurb": "A tower inn that never ends. The tower must climb very high, but a stockpile of 50 wins.", "tower": 25, "wall": 5, "gen": {"red": 2, "blue": 2, "green": 2}, "stock": {"red": 15, "blue": 15, "green": 15}, "win_tower": 120, "win_stock": 50}
 ]
