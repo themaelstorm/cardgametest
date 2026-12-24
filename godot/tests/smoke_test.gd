@@ -176,6 +176,18 @@ func _init() -> void:
 	check(db.describe("breakthrough") == "If enemy Wall == 0: Deal 12 damage\nIf enemy Wall > 0: Deal 4 damage",
 		"text: " + db.describe("breakthrough"))
 
+	# AI never plays a card that loses the game on the spot (Eclipse at tower 5).
+	var sa = new_game(db, cfg, 41)
+	sa.current = 1
+	sa.players[1]["tower"] = 5
+	sa.players[0]["tower"] = 30
+	sa.players[1]["stock"]["blue"] = 20
+	sa.players[1]["hand"] = ["eclipse", "eclipse", "eclipse", "eclipse", "eclipse", "eclipse"]
+	check(sa.play_loses_for_actor(0), "eclipse at tower 5 loses for the actor")
+	RandomAI.new().act(sa)
+	check(sa.winner == -1, "AI must not kill itself with eclipse")
+	check(sa.players[1]["tower"] == 5, "AI discarded instead of playing eclipse")
+
 	# Inns: data valid, values reach both players, picks never repeat back to back.
 	var inn_db = InnDB.new()
 	check(inn_db.inns.size() == 3, "3 inns loaded, got %d" % inn_db.inns.size())

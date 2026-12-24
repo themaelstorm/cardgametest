@@ -95,6 +95,27 @@ func start_turn() -> void:
 	check_victory()
 
 
+## Independent copy for "what if" checks (the AI uses it). Log and history start empty.
+func clone():
+	var s = get_script().new(db, cfg, 1)
+	s.inn = inn
+	s.players = players.duplicate(true)
+	s.current = current
+	s.winner = winner
+	s.win_reason = win_reason
+	s.turn_count = turn_count
+	return s
+
+
+## True if playing this card would hand the opponent an immediate win
+## (for example a card that destroys your own tower).
+func play_loses_for_actor(hand_index: int) -> bool:
+	var actor: int = current
+	var sim = clone()
+	sim.play_card(hand_index)
+	return sim.winner == 1 - actor
+
+
 func can_afford(pi: int, hand_index: int) -> bool:
 	var hand: Array = players[pi]["hand"]
 	if hand_index < 0 or hand_index >= hand.size():

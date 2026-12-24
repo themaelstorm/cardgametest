@@ -59,8 +59,7 @@ var history_box: HBoxContainer
 var turn_label: Label
 var log_label: Label
 var hand_box: Container
-var play_btn: Button
-var discard_btn: Button
+var preview: Control
 
 
 func _ready() -> void:
@@ -113,6 +112,8 @@ func _on_window_resized() -> void:
 	res_labels = [{}, {}]
 	fortresses = [null, null]
 	inn_panel = null
+	preview = null
+	selected = -1
 	_build_ui()
 	if state != null:
 		_refresh(true)
@@ -209,15 +210,7 @@ func _make_actions_row() -> HBoxContainer:
 	var actions := HBoxContainer.new()
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	actions.add_theme_constant_override("separation", 24 if not portrait else 16)
-	var bw: float = 235.0 if portrait else 240.0
-
-	play_btn = _make_action_button("PLAY", Color("#21D45B"), bw)
-	play_btn.pressed.connect(_on_play_pressed)
-	actions.add_child(play_btn)
-
-	discard_btn = _make_action_button("DISCARD", Color("#FF9F1C"), bw)
-	discard_btn.pressed.connect(_on_discard_pressed)
-	actions.add_child(discard_btn)
+	var bw: float = 330.0 if portrait else 240.0
 
 	var new_btn := _make_action_button("NEW GAME", Color("#B14DFF"), bw)
 	new_btn.pressed.connect(_start_game)
@@ -400,14 +393,14 @@ func _card_style(col: Color, is_selected: bool, hover: bool) -> StyleBoxFlat:
 
 ## One card: name, icon, effect text, cost. Used for the hand (full size) and the
 ## recent-plays strip (compact).
-func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
+func _make_card(id: String, compact: bool, is_selected: bool, k: float = 1.0) -> Button:
 	var card: Dictionary = db.get_card(id)
 	var col: Color = RES_COLORS[str(card["color"])]
 	var text: String = db.describe(id)
 	var long_text: bool = text.length() > 45
 
 	var b := Button.new()
-	b.custom_minimum_size = compact_size if compact else card_size
+	b.custom_minimum_size = (compact_size if compact else card_size) * k
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_stylebox_override("normal", _card_style(col, is_selected, false))
 	b.add_theme_stylebox_override("hover", _card_style(col, is_selected, true))
@@ -418,17 +411,17 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 	var mc := MarginContainer.new()
 	mc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for side in ["left", "right", "top", "bottom"]:
-		mc.add_theme_constant_override("margin_" + side, 10)
+		mc.add_theme_constant_override("margin_" + side, int(10 * k))
 	b.add_child(mc)
 	mc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var vb := VBoxContainer.new()
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_theme_constant_override("separation", 6)
+	vb.add_theme_constant_override("separation", int(6 * k))
 	mc.add_child(vb)
 
 	var name_px: int = _px(17, 22) if compact else _px(24, 30)
-	vb.add_child(_label(str(card["name"]), name_px, TEXT_DARK))
+	vb.add_child(_label(str(card["name"]), int(name_px * k), TEXT_DARK))
 
 	var icon := CardIcon.new()
 	icon.icon_key = str(card["icon"])
@@ -439,7 +432,7 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 		icon_px = _px(56, 60) if long_text else _px(72, 80)
 	else:
 		icon_px = _px(88, 84) if long_text else _px(112, 112)
-	icon.custom_minimum_size = Vector2(icon_px, icon_px)
+	icon.custom_minimum_size = Vector2(icon_px, icon_px) * k
 	icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(icon)
@@ -449,7 +442,7 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 		desc_px = _px(12, 14) if long_text else _px(14, 18)
 	else:
 		desc_px = _px(17, 26) if long_text else _px(20, 30)
-	var desc := _label(text, desc_px, TEXT_DARK)
+	var desc := _label(text, int(desc_px * k), TEXT_DARK)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -459,8 +452,8 @@ func _make_card(id: String, compact: bool, is_selected: bool) -> Button:
 	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	badge.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	badge.add_theme_stylebox_override("panel", _panel_style(TEXT_DARK, 20, 6))
-	var cost_l := _label(str(int(card["cost"])), _px(16, 20) if compact else _px(26, 34), col.lightened(0.4))
-	cost_l.custom_minimum_size = Vector2(_px(26, 32) if compact else _px(40, 52), 0)
+	var cost_l := _label(str(int(card["cost"])), int((_px(16, 20) if compact else _px(26, 34)) * k), col.lightened(0.4))
+	cost_l.custom_minimum_size = Vector2((_px(26, 32) if compact else _px(40, 52)) * k, 0)
 	badge.add_child(cost_l)
 	vb.add_child(badge)
 	return b
@@ -490,6 +483,7 @@ func _start_game() -> void:
 	state.inn = current_inn
 	state.setup()
 	_close_inn_panel()
+	_close_preview()
 	selected = -1
 	_refresh(true)
 
@@ -499,22 +493,31 @@ func _on_card_pressed(i: int) -> void:
 		return
 	selected = i
 	_refresh()
+	_open_preview()
 
 
-func _on_play_pressed() -> void:
+func _play_selected() -> void:
+	if selected < 0 or not state.can_afford(0, selected):
+		return
+	var idx: int = selected
+	selected = -1
+	_close_preview()
+	if state.play_card(idx):
+		_after_player_action()
+	else:
+		_refresh()
+
+
+func _discard_selected() -> void:
 	if selected < 0:
 		return
-	if state.play_card(selected):
-		selected = -1
+	var idx: int = selected
+	selected = -1
+	_close_preview()
+	if state.discard_card(idx):
 		_after_player_action()
-
-
-func _on_discard_pressed() -> void:
-	if selected < 0:
-		return
-	if state.discard_card(selected):
-		selected = -1
-		_after_player_action()
+	else:
+		_refresh()
 
 
 func _after_player_action() -> void:
@@ -557,7 +560,7 @@ func _refresh(instant: bool = false) -> void:
 	elif state.winner == 1:
 		turn_label.text = "YOU LOSE.  %s" % state.win_reason
 	elif state.current == 0:
-		turn_label.text = "Your turn: select a card"
+		turn_label.text = "Your turn: tap a card"
 	else:
 		turn_label.text = "Enemy turn..."
 
@@ -579,9 +582,6 @@ func _refresh(instant: bool = false) -> void:
 		b.pressed.connect(_on_card_pressed.bind(i))
 		hand_box.add_child(b)
 
-	var my_turn: bool = state.winner == -1 and state.current == 0
-	play_btn.disabled = not (my_turn and selected >= 0 and state.can_afford(0, selected))
-	discard_btn.disabled = not (my_turn and selected >= 0)
 
 
 # ------------------------------------------------------------------ inn info panel
@@ -659,3 +659,65 @@ func _toggle_inn_panel() -> void:
 	close_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	close_btn.pressed.connect(_close_inn_panel)
 	v.add_child(close_btn)
+
+
+# ------------------------------------------------------------------ big card preview
+
+func _close_preview() -> void:
+	if preview != null and is_instance_valid(preview):
+		preview.queue_free()
+	preview = null
+
+
+## Click anywhere outside the big card: close it and deselect.
+func _dismiss_preview() -> void:
+	_close_preview()
+	selected = -1
+	if state != null:
+		_refresh()
+
+
+func _open_preview() -> void:
+	_close_preview()
+	if selected < 0 or state.players[0]["hand"].size() <= selected:
+		return
+	var id: String = str(state.players[0]["hand"][selected])
+	var affordable: bool = state.can_afford(0, selected)
+
+	preview = Control.new()
+	ui_root.add_child(preview)
+	preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.0, 0.1, 0.82)
+	preview.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed:
+			_dismiss_preview())
+
+	var center := CenterContainer.new()
+	preview.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 20)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center.add_child(v)
+
+	var big := _make_card(id, false, true, 2.0 if portrait else 1.55)
+	if not affordable:
+		big.modulate = Color(0.62, 0.62, 0.62, 1.0)
+	big.pressed.connect(_play_selected)
+	v.add_child(big)
+
+	var hint_text: String = "Tap the card again to play it" if affordable else "Not enough resources to play this"
+	var hint := _label(hint_text, _px(30, 44), NAME_COLOR if affordable else Color("#FF7A8A"))
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(hint)
+
+	var discard := _make_action_button("DISCARD", Color("#FF9F1C"), 360 if portrait else 260)
+	discard.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	discard.pressed.connect(_discard_selected)
+	v.add_child(discard)
